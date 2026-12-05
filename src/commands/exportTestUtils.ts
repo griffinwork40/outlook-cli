@@ -30,6 +30,8 @@ export interface FakeAttachment {
   body?: string;
   /** Content-Type header on the `$value` response. */
   valueType?: string;
+  /** Serve the first bytes of `body`, then error the stream. */
+  streamError?: boolean;
 }
 
 export interface FakeMessage {
@@ -123,6 +125,15 @@ export function fakeFetch(box: FakeMailbox, calls: Call[]) {
       }
       const a = m.attachments.find((x) => x.id === seg[5]);
       if (a && seg[6] === '$value') {
+        if (a.streamError) {
+          const stream = new ReadableStream<Uint8Array>({
+            start(c) {
+              c.enqueue(new TextEncoder().encode((a.body ?? '').slice(0, 3)));
+              c.error(new Error('connection reset mid-body'));
+            },
+          });
+          return new Response(stream, { status: 200 });
+        }
         return new Response(a.body ?? '', {
           status: 200,
           headers: { 'content-type': a.valueType ?? a.contentType ?? 'application/octet-stream' },
