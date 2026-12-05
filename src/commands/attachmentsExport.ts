@@ -16,7 +16,7 @@ import { pageItems } from '../paginate.js';
 import { Manifest, MANIFEST_NAME } from './exportCsv.js';
 import { errorText, isAuthError, resolveSkipIds, SkipFolderError, walkFolders, type WalkResult } from './exportFolders.js';
 import { AbortRun, local } from './exportFiles.js';
-import { acquireLock } from './exportLock.js';
+import { acquireLock, type RunLock } from './exportLock.js';
 import { Exporter, newCounts, type ExportCounts } from './exportRun.js';
 import { ExportState, STATE_DIR } from './exportState.js';
 import { renderSummary } from './exportSummary.js';
@@ -114,11 +114,11 @@ export async function exportHandler(ctx: CommandContext): Promise<void> {
   counts.foldersFailed.push(...walked.failed.map((f) => ({ path: f.path, error: f.error })));
   for (const f of walked.failed) ctx.err(`export: could not read folder ${f.path}: ${f.error}`);
 
-  let release: (() => Promise<void>) | undefined;
+  let lock: RunLock | undefined;
   let exporter: Exporter | undefined;
   let aborted: AbortRun | undefined;
   try {
-    release = await local('lock', async () => {
+    lock = await local('lock', async () => {
       await mkdir(join(outDir, STATE_DIR), { recursive: true });
       return acquireLock(join(outDir, STATE_DIR));
     });
@@ -127,7 +127,10 @@ export async function exportHandler(ctx: CommandContext): Promise<void> {
     const state = await local('state', () => ExportState.load(outDir, rows));
     exporter = new Exporter(
       ctx,
-      { outDir, includeInline: ctx.args.bool('include-inline'), maxConsecutiveFailures, filter, ...(maxMessages === undefined ? {} : { maxMessages }) },
+      {
+        outDir, includeInline: ctx.args.bool('include-inline'), maxConsecutiveFailures, filter,
+        guard: async () => lock?.check(), ...(maxMessages === undefined ? {} : { maxMessages }),
+      },
       manifest,
       state,
       counts,
@@ -140,7 +143,7 @@ export async function exportHandler(ctx: CommandContext): Promise<void> {
     if (!(error instanceof AbortRun)) throw error;
     aborted = error;
   } finally {
-    await release?.();
+    await lock?.release().catch(() => undefined);
   }
   return finish(ctx, outDir, counts, exporter?.capped ?? false, aborted);
 }

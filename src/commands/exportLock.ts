@@ -1,82 +1,201 @@
 /**
  * Exclusive run lock for `attachments export`: `<out>/.export-state/run.lock`
- * holds {pid, hostname, startedAt}. A second run against the same --out while
- * the holder is alive refuses before writing anything; a lock whose holder is
- * dead on this host (a crashed run) is taken over automatically.
+ * holds {pid, hostname, startedAt, token}. Its mtime is a heartbeat: the
+ * holder touches it every HEARTBEAT_MS (on an unref'd timer, so it never
+ * keeps the process alive).
+ *
+ * - A second run while the holder is alive refuses before writing anything.
+ * - A lock with no heartbeat for STALE_MS is stale whatever its pid says
+ *   (Windows reuses pids; another host's pid cannot be checked at all). A
+ *   lock whose same-host pid is dead is stale at once.
+ * - Takeover is atomic: the stale lock is renamed to a unique name, the moved
+ *   file is checked to be the one judged stale, and only then discarded; if
+ *   it turns out to be a newer (live) lock it is put back.
+ * - Release removes the lock only if it still carries this run's token.
+ * - A holder whose heartbeat finds the lock gone or someone else's stops the
+ *   run (check() throws AbortRun, exit 1) instead of running beside the new
+ *   owner.
  */
 
-import { readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { link, readFile, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { AbortRun } from './exportFiles.js';
 
 export const LOCK_NAME = 'run.lock';
+export const HEARTBEAT_MS = 60_000;
+export const STALE_MS = 10 * 60_000;
 
 interface Holder {
   pid: number;
   hostname: string;
   startedAt: string;
+  token?: string;
 }
 
-/** A just-created lock may not have its content yet; give it this long. */
-const FRESH_MS = 30_000;
+export interface LockOptions {
+  heartbeatMs?: number;
+  staleMs?: number;
+  /** Test seam: runs after a lock was judged stale, before it is moved aside. */
+  beforeTakeover?: () => Promise<void>;
+}
 
-function alive(h: Holder): boolean {
-  if (h.hostname !== hostname()) return true; // cannot tell from here: assume alive
-  if (h.pid === process.pid) return true;
+export interface RunLock {
+  /**
+   * Re-read the lock; throws AbortRun if it is gone or someone else's (or the
+   * heartbeat already found so). A lock that cannot be read right now
+   * (antivirus) passes: only a readable foreign token or absence stops the run.
+   */
+  check(): Promise<void>;
+  /** Stop the heartbeat; remove the lock only if it is still this run's. */
+  release(): Promise<void>;
+}
+
+type Seen = { holder: Holder | 'unreadable'; mtimeMs: number } | 'gone';
+
+const errCode = (e: unknown) => (e as NodeJS.ErrnoException | undefined)?.code;
+
+function pidAlive(h: Holder): boolean {
+  if (h.hostname !== hostname() || h.pid === process.pid) return true; // cannot tell: assume alive
   try {
     process.kill(h.pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
+    return errCode(error) === 'EPERM';
   }
 }
 
-async function readHolder(path: string): Promise<Holder | 'gone' | 'unreadable'> {
-  let text: string;
+async function look(path: string): Promise<Seen> {
+  let mtimeMs: number;
   try {
-    text = await readFile(path, 'utf8');
+    mtimeMs = (await stat(path)).mtimeMs;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'gone' : 'unreadable';
+    if (errCode(error) === 'ENOENT') return 'gone';
+    return { holder: 'unreadable', mtimeMs: Date.now() };
   }
   try {
-    const h = JSON.parse(text) as Holder;
-    if (typeof h.pid === 'number' && typeof h.hostname === 'string') return h;
-  } catch {
-    // fall through
+    const h = JSON.parse(await readFile(path, 'utf8')) as Holder;
+    if (typeof h.pid === 'number' && typeof h.hostname === 'string') return { holder: h, mtimeMs };
+  } catch (error) {
+    if (errCode(error) === 'ENOENT') return 'gone';
   }
-  return 'unreadable';
+  return { holder: 'unreadable', mtimeMs };
 }
 
-/** Take the lock or throw AbortRun. Returns the release function. */
-export async function acquireLock(stateDir: string): Promise<() => Promise<void>> {
-  const path = join(stateDir, LOCK_NAME);
-  const me: Holder = { pid: process.pid, hostname: hostname(), startedAt: new Date().toISOString() };
-  for (let attempt = 0; attempt < 5; attempt++) {
+const sameLock = (a: Seen, b: Seen) =>
+  a !== 'gone' && b !== 'gone' && a.mtimeMs === b.mtimeMs && JSON.stringify(a.holder) === JSON.stringify(b.holder);
+
+/** Create the lock with its content in one step (hard link of a full temp file). */
+async function create(path: string, text: string, token: string): Promise<boolean> {
+  const temp = `${path}.${token}.tmp`;
+  await writeFile(temp, text);
+  try {
+    await link(temp, path);
+    return true;
+  } catch (error) {
+    if (errCode(error) === 'EEXIST') return false;
+    // No hard links here: an exclusive create (content follows a moment later;
+    // a starter that sees it empty treats it as young and unreadable = busy).
     try {
-      await writeFile(path, `${JSON.stringify(me)}\n`, { flag: 'wx' });
-      return async () => {
-        await unlink(path).catch(() => undefined);
-      };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      await writeFile(path, text, { flag: 'wx' });
+      return true;
+    } catch (wxError) {
+      if (errCode(wxError) === 'EEXIST') return false;
+      throw wxError;
     }
-    const holder = await readHolder(path);
-    if (holder === 'gone') continue;
-    if (holder === 'unreadable') {
-      const age = await stat(path).then((s) => Date.now() - s.mtimeMs, () => Infinity);
-      if (age < FRESH_MS) throw busy(path, 'a run that is just starting');
-    } else if (alive(holder)) {
-      throw busy(path, `pid ${holder.pid} on ${holder.hostname}, started ${holder.startedAt}`);
+  } finally {
+    await unlink(temp).catch(() => undefined);
+  }
+}
+
+/** Move `seen` aside if it is still the lock at `path`; put back anything else. */
+async function takeOver(path: string, seen: Seen): Promise<void> {
+  const aside = `${path}.${randomBytes(6).toString('hex')}.stale`;
+  try {
+    await rename(path, aside);
+  } catch (error) {
+    if (errCode(error) === 'ENOENT') return; // someone else moved it first
+    throw error;
+  }
+  if (!sameLock(await look(aside), seen)) {
+    // Not the lock we judged stale (a newer run's): restore it, never over
+    // a lock that appeared meanwhile.
+    await link(aside, path).catch(async (error: unknown) => {
+      if (errCode(error) === 'EEXIST') return;
+      await writeFile(path, await readFile(aside), { flag: 'wx' }).catch(() => undefined);
+    });
+  }
+  await unlink(aside).catch(() => undefined);
+}
+
+/** Take the lock or throw AbortRun. */
+export async function acquireLock(stateDir: string, opts: LockOptions = {}): Promise<RunLock> {
+  const heartbeatMs = opts.heartbeatMs ?? HEARTBEAT_MS;
+  const staleMs = opts.staleMs ?? STALE_MS;
+  const path = join(stateDir, LOCK_NAME);
+  const token = randomBytes(12).toString('hex');
+  const me: Holder = { pid: process.pid, hostname: hostname(), startedAt: new Date().toISOString(), token };
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (await create(path, `${JSON.stringify(me)}\n`, token)) return hold(path, token, heartbeatMs);
+    const seen = await look(path);
+    if (seen === 'gone') continue;
+    const age = Date.now() - seen.mtimeMs;
+    if (age < staleMs) {
+      if (seen.holder === 'unreadable') throw busy(path, 'a run whose lock cannot be read right now');
+      if (pidAlive(seen.holder)) {
+        const h = seen.holder;
+        throw busy(path, `pid ${h.pid} on ${h.hostname}, started ${h.startedAt}, heartbeat ${Math.round(age / 1000)}s ago`);
+      }
     }
-    await unlink(path).catch(() => undefined); // stale: its holder is gone
+    await opts.beforeTakeover?.();
+    await takeOver(path, seen);
   }
   throw busy(path, 'a run that keeps re-taking the lock');
 }
 
+function hold(path: string, token: string, heartbeatMs: number): RunLock {
+  let lost: string | undefined;
+  let beating = false;
+  const verify = async (): Promise<boolean> => {
+    if (lost !== undefined) return false;
+    const seen = await look(path);
+    if (seen === 'gone') lost = 'the run lock was removed';
+    else if (seen.holder !== 'unreadable' && seen.holder.token !== token) {
+      lost = `the run lock was taken over by pid ${seen.holder.pid} on ${seen.holder.hostname}`;
+    }
+    return lost === undefined;
+  };
+  const beat = async () => {
+    if (beating) return;
+    beating = true;
+    try {
+      if (await verify()) {
+        const now = new Date();
+        await utimes(path, now, now).catch(() => undefined); // transient (AV scan): stale only after STALE_MS
+      }
+    } finally {
+      beating = false;
+    }
+  };
+  const timer = setInterval(() => void beat(), heartbeatMs);
+  timer.unref();
+  return {
+    async check() {
+      if (!(await verify())) throw new AbortRun(`${lost}; stopping so two runs never write the same --out (lock file: ${path})`, 1);
+    },
+    async release() {
+      clearInterval(timer);
+      const seen = await look(path);
+      if (seen !== 'gone' && seen.holder !== 'unreadable' && seen.holder.token === token) await takeOver(path, seen);
+    },
+  };
+}
+
 function busy(path: string, who: string): AbortRun {
   return new AbortRun(
-    `another attachments export is already running against this --out (${who}); lock file: ${path}`,
+    `another attachments export is already running against this --out (${who}); ` +
+      `a lock with no heartbeat for ${STALE_MS / 60_000} minutes is taken over automatically; lock file: ${path}`,
     1,
   );
 }

@@ -23,6 +23,8 @@ export interface ExportOptions {
   maxMessages?: number;
   maxConsecutiveFailures: number;
   filter: string;
+  /** Throws AbortRun once the run lock is no longer this run's (checked per message and before each placement). */
+  guard?: () => Promise<void>;
   /** For Mark-of-the-Web; defaults to process.platform. */
   platform?: string;
 }
@@ -101,6 +103,7 @@ export class Exporter {
   }
 
   private async exportMessage(folder: FolderNode, message: Message): Promise<void> {
+    await this.opts.guard?.();
     const c = this.counts;
     c.messagesSeen += 1;
     if (c.messagesSeen % PROGRESS_EVERY === 0) {
@@ -222,6 +225,7 @@ export class Exporter {
       const ext = itemExtension(result.head, res.headers.get('content-type'));
       if (!name.toLowerCase().endsWith(ext)) name = `${name}${ext}`;
     }
+    await this.opts.guard?.(); // never place a file beside a run that took the lock over
     const finalPath = await this.place(temp, name, allocator, result);
     const rel = relative(this.opts.outDir, finalPath);
     // Manifest row first, state record second: a kill between them is
