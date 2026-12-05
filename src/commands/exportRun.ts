@@ -226,16 +226,22 @@ export class Exporter {
       if (!name.toLowerCase().endsWith(ext)) name = `${name}${ext}`;
     }
     await this.opts.guard?.(); // never place a file beside a run that took the lock over
-    const finalPath = await this.place(temp, name, allocator, result);
+    const rowAt = (rel: string): ManifestRow => ({ ...row, kind, size: result.bytes, sha256: result.sha256, path: rel, status: 'saved' });
+    // Intent before placement: a kill after the file lands but before it is
+    // recorded is resolved on the next start (exportIntent.ts).
+    const intend = (rel: string) =>
+      local('placements.jsonl', () =>
+        this.state.markIntent({ m: messageId, a: a.id, t: relative(this.opts.outDir, temp), row: rowAt(rel) }),
+      );
+    const finalPath = await this.place(temp, name, allocator, result, intend);
     const rel = relative(this.opts.outDir, finalPath);
     // Manifest row first, state record second: a kill between them is
     // reconciled on the next load (ExportState adopts the saved row).
-    await local('manifest', () =>
-      this.manifest.append({ ...row, kind, size: result.bytes, sha256: result.sha256, path: rel, status: 'saved' }),
-    );
+    await local('manifest', () => this.manifest.append(rowAt(rel)));
     await local('saved-attachments.jsonl', () =>
       this.state.markSaved({ m: messageId, a: a.id, p: rel, s: result.bytes, h: result.sha256 }),
     );
+    await this.state.clearIntents();
     this.counts.saved += 1;
     this.counts.bytesSaved += result.bytes;
     this.consecutiveFailures = 0;
@@ -245,12 +251,21 @@ export class Exporter {
    * Move the temp file to the first free name, never replacing anything. A
    * candidate that already holds exactly these bytes and belongs to no
    * recorded attachment was placed by a run killed before it could record
-   * it: adopt it instead of writing a ` (2)` duplicate.
+   * it and before intents existed: adopt it instead of writing a ` (2)`
+   * duplicate. (Placements with an intent are resolved at start.)
    */
-  private async place(temp: string, name: string, allocator: NameAllocator, fresh: StreamResult): Promise<string> {
+  private async place(
+    temp: string,
+    name: string,
+    allocator: NameAllocator,
+    fresh: StreamResult,
+    intend: (rel: string) => Promise<void>,
+  ): Promise<string> {
     try {
       for (const candidate of allocator.candidates(name)) {
-        if (this.state.isRecordedPath(relative(this.opts.outDir, candidate))) continue;
+        const rel = relative(this.opts.outDir, candidate);
+        if (this.state.isRecordedPath(rel)) continue;
+        await intend(rel);
         if (await local('place file', () => placeNoClobber(temp, candidate))) {
           allocator.claim(candidate);
           return candidate;

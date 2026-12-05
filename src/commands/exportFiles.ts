@@ -5,8 +5,8 @@
  * file a killed run already placed, and Mark-of-the-Web on Windows.
  */
 
-import { constants, createReadStream } from 'node:fs';
-import { copyFile, link, readFile, stat, truncate, unlink, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { link, lstat, readFile, rename, stat, truncate, unlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { errorText } from './exportFolders.js';
 
@@ -86,9 +86,12 @@ export async function repairCsv(
 
 /**
  * Place `temp` at `dest` without ever replacing an existing file: a hard link
- * fails with EEXIST if `dest` exists (rename would silently replace it). Where
- * hard links are unsupported, an exclusive copy does the same job. Returns
- * false when `dest` already exists; the temp file is left for the caller.
+ * fails with EEXIST if `dest` exists (rename would silently replace it).
+ * Where hard links are unsupported, a same-directory rename after an
+ * existence check does the job: a rename is atomic, so a kill or a full disk
+ * never leaves a partial file at `dest` (a copy could), and the run lock keeps
+ * other runs out of the window between the check and the rename. Returns
+ * false when `dest` already exists; the temp file is then left for the caller.
  */
 export async function placeNoClobber(temp: string, dest: string): Promise<boolean> {
   try {
@@ -98,12 +101,13 @@ export async function placeNoClobber(temp: string, dest: string): Promise<boolea
     if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK', 'EINVAL', 'EISDIR'].includes(code(error) ?? '')) {
       throw error;
     }
-    try {
-      await copyFile(temp, dest, constants.COPYFILE_EXCL);
-    } catch (copyError) {
-      if (code(copyError) === 'EEXIST') return false;
-      throw copyError;
-    }
+    const taken = await lstat(dest).then(() => true, (e: unknown) => {
+      if (code(e) === 'ENOENT') return false;
+      throw e;
+    });
+    if (taken) return false;
+    await rename(temp, dest);
+    return true;
   }
   // Best effort: the file is placed; a temp an antivirus scanner still holds
   // is swept by the next run.

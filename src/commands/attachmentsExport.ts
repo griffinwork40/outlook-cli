@@ -16,6 +16,7 @@ import { pageItems } from '../paginate.js';
 import { Manifest, MANIFEST_NAME } from './exportCsv.js';
 import { errorText, isAuthError, resolveSkipIds, SkipFolderError, walkFolders, type WalkResult } from './exportFolders.js';
 import { AbortRun, local } from './exportFiles.js';
+import { resolveIntents } from './exportIntent.js';
 import { acquireLock, type RunLock } from './exportLock.js';
 import { Exporter, newCounts, type ExportCounts } from './exportRun.js';
 import { ExportState, STATE_DIR } from './exportState.js';
@@ -125,6 +126,7 @@ export async function exportHandler(ctx: CommandContext): Promise<void> {
     const manifest = new Manifest(join(outDir, MANIFEST_NAME), { onBusy: (line) => ctx.err(line) });
     const rows = await local('manifest', () => manifest.open());
     const state = await local('state', () => ExportState.load(outDir, rows));
+    await local('placements.jsonl', () => resolveIntents(outDir, state, manifest));
     exporter = new Exporter(
       ctx,
       {

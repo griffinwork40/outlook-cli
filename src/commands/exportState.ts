@@ -18,10 +18,14 @@
  * is given the manifest rows and adopts every `saved` row whose file still
  * exists (and every skipped row), so the rerun neither downloads it again
  * nor writes a second row.
+ *
+ * placements.jsonl (exportIntent.ts) records each placement before it
+ * happens, so a kill between placing a file and recording it is resolved
+ * without relying on a byte-identical re-download.
  */
 
-import { access, appendFile, mkdir, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { access, appendFile, mkdir, readFile, truncate } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { repairLines } from './exportFiles.js';
 
 export const STATE_DIR = '.export-state';
@@ -86,7 +90,8 @@ export class ExportState {
       if (r.status === 'skipped-inline' || r.status === 'skipped-link') {
         rec = { m, a, p: '', s: 0, h: '', st: r.status };
       } else if (r.status === 'saved' && r.path) {
-        const ok = await access(join(outDir, r.path)).then(() => true, () => false);
+        const abs = insideOut(outDir, r.path);
+        const ok = abs !== undefined && (await access(abs).then(() => true, () => false));
         if (ok) rec = { m, a, p: r.path, s: Number(r.size) || 0, h: r.sha256 ?? '' };
       }
       if (rec) await this.markSaved(rec);
@@ -116,10 +121,28 @@ export class ExportState {
     await appendFile(this.savedFile, `${JSON.stringify(rec)}\n`);
   }
 
+  /** Record a placement about to happen (see exportIntent.ts). */
+  async markIntent(intent: object): Promise<void> {
+    await appendFile(join(this.dir, 'placements.jsonl'), `${JSON.stringify(intent)}\n`);
+  }
+
+  /** The placement in flight is recorded: drop its intents (best effort; a leftover resolves harmlessly). */
+  async clearIntents(): Promise<void> {
+    await truncate(join(this.dir, 'placements.jsonl'), 0).catch(() => undefined);
+  }
+
   async markDone(messageId: string): Promise<void> {
     this.done.add(messageId);
     await appendFile(this.doneFile, `${messageId}\n`);
   }
+}
+
+/** `rel` resolved under `outDir`, or undefined if it would leave it (a hostile CSV cell). */
+export function insideOut(outDir: string, rel: string): string | undefined {
+  const abs = resolve(outDir, rel);
+  const back = relative(resolve(outDir), abs);
+  if (back === '' || back === '..' || back.startsWith('../') || back.startsWith('..\\') || isAbsolute(back)) return undefined;
+  return abs;
 }
 
 /** Undo csvCell's formula neutralization (a leading quote before = + - @ TAB CR). */
