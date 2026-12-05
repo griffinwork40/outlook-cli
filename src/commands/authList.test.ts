@@ -111,6 +111,53 @@ describe('listAccounts', () => {
   });
 });
 
+describe('outlook auth list — path not leaked', () => {
+  it('--json output contains no cache path for the default account', async () => {
+    await seed('token.json', token({ account: 'me@outlook.com' }));
+    const account = resolveAccount(undefined, env);
+    const { ctx, out } = makeCtx(['list', '--json'], env, { account });
+    await authCommand.handler(ctx);
+    const raw = text(out);
+    expect(raw).toContain('me@outlook.com');
+    expect(raw).not.toContain(home);
+  });
+
+  it('--json output contains no cache path for a named account', async () => {
+    await seed('accounts/work.json', token({ account: 'me@contoso.com' }));
+    const account = resolveAccount('work', env);
+    const { ctx, out } = makeCtx(['list', '--json'], env, { account });
+    await authCommand.handler(ctx);
+    const raw = text(out);
+    expect(raw).toContain('me@contoso.com');
+    expect(raw).not.toContain(home);
+  });
+
+  it('--json output contains no cache path under GRAPH_TOKEN_CACHE', async () => {
+    const custom = join(home, 'custom-agent.json');
+    await writeFile(custom, token({ account: 'bot@contoso.com' }));
+    const overrideEnv = { ...env, GRAPH_TOKEN_CACHE: custom };
+    const account = resolveAccount(undefined, overrideEnv);
+    const { ctx, out } = makeCtx(['list', '--json'], overrideEnv, { account });
+    await authCommand.handler(ctx);
+    const raw = text(out);
+    expect(raw).toContain('bot@contoso.com');
+    expect(raw).not.toContain(custom);
+    expect(raw).not.toContain(home);
+  });
+
+  it('text output under GRAPH_TOKEN_CACHE shows (GRAPH_TOKEN_CACHE) label and not the path', async () => {
+    const custom = join(home, 'custom-agent.json');
+    await writeFile(custom, token({ account: 'bot@contoso.com' }));
+    const overrideEnv = { ...env, GRAPH_TOKEN_CACHE: custom };
+    const account = resolveAccount(undefined, overrideEnv);
+    const { ctx, out } = makeCtx(['list'], overrideEnv, { account });
+    await authCommand.handler(ctx);
+    const output = text(out);
+    expect(output).toContain('Active: (GRAPH_TOKEN_CACHE) (via GRAPH_TOKEN_CACHE)');
+    expect(output).not.toContain(custom);
+  });
+});
+
 describe('outlook auth list', () => {
   it('text output marks the active account and never prints a token', async () => {
     await seed('token.json', token({ account: 'me@outlook.com' }));

@@ -33,7 +33,6 @@ export interface AccountEntry {
   expired?: boolean;
   mode?: GrantMode;
   grantScopes?: string[];
-  path: string;
 }
 
 const SOURCE_LABEL: Record<AccountSource, string> = {
@@ -77,7 +76,7 @@ async function entryFor(
   now: number,
 ): Promise<AccountEntry> {
   const cached = await createTokenStore(path).load();
-  if (cached === null) return { name, active, signedIn: false, path };
+  if (cached === null) return { name, active, signedIn: false };
   return {
     name,
     active,
@@ -87,7 +86,6 @@ async function entryFor(
     expired: now >= cached.expiresAt,
     ...(cached.mode !== undefined ? { mode: cached.mode } : {}),
     ...(cached.grantScopes !== undefined ? { grantScopes: cached.grantScopes } : {}),
-    path,
   };
 }
 
@@ -134,7 +132,7 @@ function renderEntries(entries: AccountEntry[], active: ResolvedAccount | undefi
     return `${marker} ${label(e).padEnd(width)}  ${who}`;
   });
   if (active !== undefined) {
-    const name = active.name ?? active.path;
+    const name = active.name ?? `(${TOKEN_CACHE_ENV})`;
     const via = active.source === 'default' ? '' : ` (via ${SOURCE_LABEL[active.source]})`;
     lines.push('', `Active: ${name}${via}`);
   }
@@ -150,7 +148,6 @@ export async function listHandler(ctx: CommandContext): Promise<void> {
           active: {
             name: ctx.account.name ?? null,
             source: ctx.account.source,
-            path: ctx.account.path,
           },
         }
       : {}),
