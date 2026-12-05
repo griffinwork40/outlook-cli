@@ -245,21 +245,37 @@ whole file in memory. Every Graph call is a GET, so it runs unchanged under an
   fetched; inline images (`inline-image`, e.g. signature logos) are skipped
   unless `--include-inline`. Inline non-images are saved.
 - **Never overwrites** and has no `--force` (or `--all`): each file is written
-  to a temp name in its directory and placed with a hard link (or an exclusive
-  copy where links are unsupported), which fails rather than replace an
-  existing file; an existing name gets the next free suffix. If the existing
-  file is byte-identical (SHA-256) and no recorded attachment owns it — a run
-  killed after placing it — it is adopted instead of duplicated.
+  to a temp name in its directory and placed with a hard link (or, where links
+  are unsupported, a same-directory rename after an existence check, under the
+  run lock — never a copy, so no partial file ever appears at a final name),
+  which fails rather than replace an existing file; an existing name gets the
+  next free suffix. Before placing, the chosen final name is recorded in
+  `.export-state/placements.jsonl`; the next run resolves any pending record
+  first, adopting the file if it holds the bytes that run downloaded (by the
+  recorded SHA-256, not by downloading again). An unrecorded byte-identical
+  file that no attachment owns is still adopted instead of duplicated.
 - **Mark-of-the-Web:** on Windows every saved file gets a `:Zone.Identifier`
   stream (`ZoneId=3`, Internet), so SmartScreen and Office Protected View
-  treat it as downloaded. Best effort: silently skipped on volumes without
-  alternate data streams (FAT32/exFAT, many network shares).
-- **Run lock:** `<out>/.export-state/run.lock` holds pid, hostname and start
-  time. A second run against the same `--out` while the first is alive aborts
-  at once (exit 1, "another attachments export is already running") and
-  touches nothing. A lock left by a crashed run on the same host is taken over
-  automatically; a lock from another host is treated as alive (delete it by
-  hand if you know that run is gone).
+  treat it as downloaded. The tag is written on the temp file before it is
+  placed (the hard link shares the stream, a rename carries it), so a file is
+  never visible at its final name untagged, even after a kill. Best effort:
+  silently skipped on volumes without alternate data streams (FAT32/exFAT,
+  many network shares); a failure to tag never fails the attachment.
+- **Run lock:** `<out>/.export-state/run.lock` holds pid, hostname, start
+  time and a per-run token; its modification time is a heartbeat the holder
+  refreshes every 60 s. A second run against the same `--out` while the first
+  is alive aborts at once (exit 1, "another attachments export is already
+  running") and touches nothing. A lock with no heartbeat for 10 minutes is
+  stale and taken over automatically whatever its pid or host (so a reused pid
+  or a vanished host cannot block restarts forever); a same-host lock whose
+  pid is dead is taken over at once; an unreadable lock (antivirus) is only
+  taken over once stale. Takeover is atomic (the stale lock is moved aside and
+  checked before it is discarded), so at most one starter proceeds. Release
+  removes the lock only if it still carries this run's token. A run that finds
+  its lock removed or taken over stops (exit 1, reason "the run lock was taken
+  over ..." / "was removed") instead of writing beside the new owner. A run
+  suspended for over 10 minutes (laptop sleep) can lose its lock this way;
+  rerun to resume.
 - **Manifest:** `<out>/attachments-live.csv`, append-only, RFC 4180, header
   once. Columns: `folder,message_id,message_key,internet_message_id,received,from,subject,attachment_id,name,kind,content_type,size,sha256,path,status,error`.
   `status` is `saved`, `skipped-inline`, `skipped-link` or `failed`; `path` is
@@ -276,7 +292,8 @@ whole file in memory. Every Graph call is a GET, so it runs unchanged under an
   killed run are removed. Each attachment is recorded manifest row first, state
   record second; a `saved` row whose state record was lost to a kill is adopted
   on the next run (if its file exists), and a torn last line in the manifest or
-  either state file is cut off before appending. A rerun therefore converges
+  either state file is cut off before appending (the manifest accepts LF or
+  CRLF record ends, and its repair also waits out an Excel lock). A rerun therefore converges
   to one file and one `saved` row per attachment. A rerun over a finished
   mailbox saves nothing and says "Nothing new to save." — printed only when
   the run is `complete`.
@@ -289,8 +306,9 @@ whole file in memory. Every Graph call is a GET, so it runs unchanged under an
   `--max-consecutive-failures` (default 25) failures in a row (exit 1; any
   saved/skipped/already-saved attachment resets the streak); no folder readable
   at all (exit 1, `could not read any folder`); a `--skip-folder` entry that
-  does not resolve (exit 1, before anything is exported); the run lock held
-  (exit 1). If the manifest is locked by Excel (EBUSY / sharing violation) the
+  does not resolve (exit 1, before anything is exported); the run lock held,
+  or lost mid-run (exit 1). `--skip-folder` or `--folder` with no value
+  (including `--skip-folder=` or an empty variable) is a usage error (exit 2). If the manifest is locked by Excel (EBUSY / sharing violation) the
   run waits up to 10 minutes for it to be closed, then aborts.
 - **Exit codes:** 0 = finished (check `complete`), 1 = aborted, 2 = usage, 3 =
   authentication. A finished run with failed attachments, unreadable folders or
@@ -304,19 +322,22 @@ whole file in memory. Every Graph call is a GET, so it runs unchanged under an
   `aborted`. An incomplete run prints `Incomplete: N attachment(s) failed, M
   folder(s) could not be read`.
 - `--dry-run` walks the folders and prints how many messages with attachments
-  each holds; it writes nothing, not even `--out`. `--max-messages N` caps
-  messages processed in one run, for test slices.
+  each holds; it writes nothing, not even `--out`. Its summary carries
+  `aborted` (null, or `{reason}` when it aborts — the summary is still printed
+  before the non-zero exit). `--max-messages N` caps messages processed in one
+  run, for test slices; messages an earlier run already attempted (they have a
+  manifest row, e.g. a failed attachment) do not count toward N, so reruns
+  always reach new messages.
 - **Not visited:** Graph's `hasAttachments` is `false` for a message whose only
   attachments are inline, so such messages (typically just signature images)
   are never listed. `--include-inline` only affects inline images on messages
   that also carry a regular attachment. Hidden folders are not walked (the
   folder listing does not pass `includeHiddenFolders`).
-- **Residual risks:** a lock held by another host is never taken over
-  automatically, and a crashed run's pid reused by an unrelated process on the
-  same host makes its lock look alive (delete `run.lock` by hand); Mark-of-the-Web is skipped silently on non-NTFS targets; a run
-  killed between placing a file and writing its manifest row leaves the file to
-  be adopted by SHA-256 on the next run, but if the attachment changed on the
-  server in between, the old file stays and the new one gets a ` (2)` name;
+- **Residual risks:** a dead run's lock (reused pid, other host) blocks
+  restarts for up to 10 minutes after its last heartbeat; Mark-of-the-Web is
+  skipped silently on non-NTFS targets; the file a placement record names is
+  adopted only if it still holds the recorded bytes — one replaced in between
+  is left alone and the attachment is saved again under a ` (2)` name;
   a `failed` row stays in the manifest after a later `saved` row for the same
   attachment.
 
