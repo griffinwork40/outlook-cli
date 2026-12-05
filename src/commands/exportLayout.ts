@@ -14,7 +14,7 @@
 
 import { createHash } from 'node:crypto';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { sanitizeFilename } from '../safeFilename.js';
+import { isReservedName, sanitizeFilename } from '../safeFilename.js';
 import type { Attachment } from '../types.js';
 
 export const MAX_PATH = 240;
@@ -117,7 +117,11 @@ export class NameAllocator {
       // 180 CJK characters are ~540 bytes and would fail with ENAMETOOLONG.
       const byteRoom = MAX_NAME_BYTES - utf8(suffix) - utf8(ext);
       const fits = stem.length <= room && utf8(stem) <= byteRoom;
-      const full = this.contained(`${fits ? stem : cutStem(stem, room, byteRoom)}${suffix}${ext}`);
+      let base = fits ? stem : cutStem(stem, room, byteRoom);
+      // Cutting and trimming can expose a device name (`AUX` + spaces + `x.pdf`
+      // -> `AUX.pdf`): prefix `_`, cutting one unit and byte less to make room.
+      if (isReservedName(`${base}${suffix}${ext}`)) base = `_${cutStem(stem, room - 1, byteRoom - 1)}`;
+      const full = this.contained(`${base}${suffix}${ext}`);
       if (!this.claimed.has(full.toLowerCase())) yield full;
     }
     throw new Error(`no free file name for "${name}"`);

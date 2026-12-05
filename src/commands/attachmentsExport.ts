@@ -8,7 +8,7 @@
  * but writes nothing, not even the --out directory.
  */
 
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { emit, type CommandContext } from '../command.js';
 import { ExportAbortedError, UsageError } from '../errors.js';
@@ -68,6 +68,59 @@ function skipList(ctx: CommandContext): string[] {
   return entries.flat();
 }
 
+/** `<out>/.export-state/mailbox.json`: which mailbox this export belongs to. */
+export const MAILBOX_RECORD = 'mailbox.json';
+
+interface MailboxRecord {
+  inboxId: string;
+  account: string;
+}
+
+/**
+ * Bind the export directory to one mailbox. The Inbox id identifies it (works
+ * with mail read scope only, unlike `/me`); the account label is for messages
+ * only (`name` is undefined under GRAPH_TOKEN_CACHE). A state directory with
+ * no record (made before this check existed) adopts the current mailbox.
+ * Runs under the lock, before the manifest is opened or anything is written.
+ */
+async function bindMailbox(ctx: CommandContext, stateDir: string): Promise<void> {
+  const account = ctx.account?.name ?? ctx.account?.source ?? 'default';
+  let inboxId: string | undefined;
+  try {
+    inboxId = (await ctx.client.get<{ id?: string }>('/me/mailFolders/inbox', { $select: 'id' }))?.id;
+  } catch (error) {
+    if (isAuthError(error)) throw new AbortRun(`authentication failed: ${errorText(error)}`, 3);
+    throw new AbortRun(`could not identify the mailbox (Inbox lookup failed: ${errorText(error)}); nothing was exported`, 1);
+  }
+  if (!inboxId) throw new AbortRun('could not identify the mailbox (Inbox lookup returned no id); nothing was exported', 1);
+  const path = join(stateDir, MAILBOX_RECORD);
+  const raw = await local(MAILBOX_RECORD, () =>
+    readFile(path, 'utf8').catch((e: NodeJS.ErrnoException) => (e.code === 'ENOENT' ? undefined : Promise.reject(e))),
+  );
+  if (raw === undefined) {
+    const record: MailboxRecord = { inboxId, account };
+    await local(MAILBOX_RECORD, async () => {
+      await writeFile(`${path}.tmp`, `${JSON.stringify(record)}\n`);
+      await rename(`${path}.tmp`, path);
+    });
+    return;
+  }
+  let recorded: Partial<MailboxRecord> | undefined;
+  try {
+    recorded = JSON.parse(raw) as Partial<MailboxRecord>;
+  } catch {
+    recorded = undefined;
+  }
+  if (typeof recorded?.inboxId !== 'string') throw new AbortRun(`unreadable mailbox record ${path}; nothing was exported`, 1);
+  if (recorded.inboxId !== inboxId) {
+    throw new AbortRun(
+      `this --out holds an export of another mailbox (recorded: account "${recorded.account ?? '?'}", inbox ${recorded.inboxId}; ` +
+        `current: account "${account}", inbox ${inboxId}); use a different --out`,
+      1,
+    );
+  }
+}
+
 /** Resolve skips and walk. Throws AbortRun when the run must not start. */
 async function walk(ctx: CommandContext): Promise<WalkResult> {
   const root = ctx.args.str('folder');
@@ -123,6 +176,7 @@ export async function exportHandler(ctx: CommandContext): Promise<void> {
       await mkdir(join(outDir, STATE_DIR), { recursive: true });
       return acquireLock(join(outDir, STATE_DIR));
     });
+    await bindMailbox(ctx, join(outDir, STATE_DIR));
     const manifest = new Manifest(join(outDir, MANIFEST_NAME), { onBusy: (line) => ctx.err(line) });
     await local('manifest', () => manifest.open());
     // Streamed: the manifest is never held in memory whole.

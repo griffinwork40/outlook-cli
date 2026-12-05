@@ -52,6 +52,11 @@ function stem(name: string): string {
   return dot === -1 ? name : name.slice(0, dot);
 }
 
+/** True when the part before the first dot is a DOS device name (`AUX`, `aux.pdf`, `Com1.tar.gz`). */
+export function isReservedName(name: string): boolean {
+  return RESERVED_NAMES.has(stem(name).toLowerCase());
+}
+
 /**
  * @param name     the raw, untrusted filename (already basename'd by caller)
  * @param fallback used when sanitizing leaves nothing usable
@@ -66,7 +71,7 @@ export function sanitizeFilename(name: string, fallback: string): string {
   if (out === '' || out === '.' || out === '..') return fallback;
 
   // Prefix rather than replace, so the original name stays legible.
-  if (RESERVED_NAMES.has(stem(out).toLowerCase())) {
+  if (isReservedName(out)) {
     out = `_${out}`;
   }
 
@@ -79,5 +84,10 @@ export function sanitizeFilename(name: string, fallback: string): string {
 
   // Re-check: truncation can re-expose a trailing dot or space.
   out = out.replace(/[. ]+$/, '');
-  return out === '' ? fallback : out;
+  if (out === '') return fallback;
+  // ...and the trim can expose a device name: `AUX` + 200 spaces + `x` -> `AUX`.
+  // Truncation keeps the head, so this only happens when the trim ate
+  // everything after the device name: the result is at most 4 units and
+  // the prefix stays far inside the cap.
+  return isReservedName(out) ? `_${out}` : out;
 }

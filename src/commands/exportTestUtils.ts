@@ -45,6 +45,11 @@ export interface FakeMessage {
 export interface FakeMailbox {
   folders: FakeFolder[];
   messages: Record<string, FakeMessage[]>;
+  /**
+   * Id served for `/me/mailFolders/inbox` (the export's mailbox identity).
+   * Default: the folder with `wellKnown: 'inbox'`, else `fake-inbox-id`.
+   */
+  inboxId?: string;
   /** URL path substring -> HTTP status to fail with. */
   failPaths?: Record<string, number>;
 }
@@ -93,6 +98,9 @@ export function fakeFetch(box: FakeMailbox, calls: Call[]) {
     const msg = (id: string) => Object.values(box.messages).flat().find((m) => m.id === id);
 
     if (path === '/me/mailFolders') return json({ value: box.folders.map(folderView) });
+    if (path === '/me/mailFolders/inbox' && (box.inboxId !== undefined || !find('inbox'))) {
+      return json({ id: box.inboxId ?? 'fake-inbox-id' });
+    }
     if (seg[1] === 'me' && seg[2] === 'mailFolders') {
       const folder = find(seg[3] ?? '');
       if (!folder) return json({ error: { code: 'ErrorFolderNotFound', message: 'nope' } }, 404);

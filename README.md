@@ -313,6 +313,14 @@ whole file in memory. Every Graph call is a GET, so it runs unchanged under an
   over ..." / "was removed") instead of writing beside the new owner. A run
   suspended for over 10 minutes (laptop sleep) can lose its lock this way;
   rerun to resume.
+- **One mailbox per `--out`:** after taking the lock each run reads the
+  Inbox id (`GET /me/mailFolders/inbox?$select=id`). The first run records it
+  with the account label in `<out>/.export-state/mailbox.json` (a state
+  directory from before this record adopts the current mailbox); a later run
+  whose Inbox id differs aborts before touching the manifest or downloading
+  (exit 1, reason naming the recorded and current account and inbox id). A
+  failed lookup aborts too (exit 3 on authentication, otherwise exit 1, "could
+  not identify the mailbox"). `--dry-run` neither checks nor writes it.
 - **Manifest:** `<out>/attachments-live.csv`, append-only, RFC 4180, header
   once. Columns: `folder,message_id,message_key,internet_message_id,received,from,subject,attachment_id,name,kind,content_type,size,sha256,path,status,error`.
   `status` is `saved`, `skipped-inline`, `skipped-link` or `failed`; `path` is
