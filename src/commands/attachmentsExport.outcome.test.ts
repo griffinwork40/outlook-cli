@@ -155,7 +155,11 @@ describe('attachments export — Mark-of-the-Web and names', () => {
     try {
       const { out } = await runJson(box([{ id: 'a', name: 'a.exe', body: 'MZ' }]), ['--skip-folder', 'junkemail']);
       const dir = join(out, '2024', `2024-03-05_L${messageKey('M1')}`);
-      expect(await readFile(join(dir, 'a.exe:Zone.Identifier'), 'utf8')).toBe(ZONE_IDENTIFIER);
+      // The tag goes on the temp file before placement (on NTFS the stream
+      // travels with the link/rename); on POSIX it lands as a sibling file.
+      const tags = (await readdir(dir)).filter((n) => /^\.export-[0-9a-f]+\.part:Zone\.Identifier$/.test(n));
+      expect(tags).toHaveLength(1);
+      expect(await readFile(join(dir, tags[0] as string), 'utf8')).toBe(ZONE_IDENTIFIER);
     } finally {
       Object.defineProperty(process, 'platform', { value: real });
     }

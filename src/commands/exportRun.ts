@@ -213,6 +213,10 @@ export class Exporter {
       if (error instanceof LocalWriteError) throw localAbort('temp file', error.cause);
       throw error; // reading the body failed: a per-attachment failure
     }
+    // Tag before the file becomes visible at its final name: a hard link
+    // shares the temp file's streams and a rename carries them, so a kill
+    // after placement can never leave an untagged file that reruns skip.
+    await markOfTheWeb(temp, this.opts.platform);
     // An item's format is only known once its body has been seen.
     if (kind === 'attached-item') {
       const ext = itemExtension(result.head, res.headers.get('content-type'));
@@ -228,7 +232,6 @@ export class Exporter {
     await local('saved-attachments.jsonl', () =>
       this.state.markSaved({ m: messageId, a: a.id, p: rel, s: result.bytes, h: result.sha256 }),
     );
-    await markOfTheWeb(finalPath, this.opts.platform);
     this.counts.saved += 1;
     this.counts.bytesSaved += result.bytes;
     this.consecutiveFailures = 0;
