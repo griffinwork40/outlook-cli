@@ -211,9 +211,71 @@ registration on work/school tenants; `Calendars.Read` does not. See
 | `outlook folders list` | Mail folders with unread/total counts |
 | `outlook attachments list <messageId>` | Attachments on a message |
 | `outlook attachments download <messageId> <attachmentId> --out <path> [--force]` | Save an attachment |
+| `outlook attachments export --out <dir> [--folder <name\|id>] [--skip-folder <a,b>] [--since <date>] [--before <date>] [--include-inline] [--max-messages N] [--max-consecutive-failures N]` | Export every attachment in the mailbox, resumably (see below) |
 
 Folder arguments accept the well-known names — `inbox`, `drafts`, `sentitems`,
 `deleteditems`, `archive`, `junkemail`, and others — or a raw folder id.
+
+### Bulk attachment export
+
+```bash
+outlook attachments export --out D:\mail-attachments --skip-folder junkemail,deleteditems
+```
+
+One process walks every mail folder recursively (or only `--folder <name|id>`
+and its descendants), pages through messages with `hasAttachments eq true`
+(narrowed by `--since`/`--before`, ISO dates, `ge`/`lt` on `receivedDateTime`),
+lists each message's attachment **metadata only** and streams each file from
+`/attachments/{id}/$value` straight to disk with a SHA-256, never holding a
+whole file in memory. Every Graph call is a GET, so it runs unchanged under an
+`OUTLOOK_POLICY` of `{"allowCommands": []}` and with a `--readonly` sign-in.
+
+- **Layout:** `<out>/<YYYY>/<YYYY-MM-DD>_L<key>/<name>`, where the date is the
+  message's `receivedDateTime` in UTC (`<out>/undated/L<key>/` when missing)
+  and `<key>` is the first 10 hex of sha256(message id). Names go through the
+  same sanitizer as `download` (path traversal, `CON`/`NUL`, `:` and other
+  Windows hazards). Same-name attachments get ` (2)`, ` (3)` suffixes. Full
+  paths are kept at or under 240 characters by shortening the name and keeping
+  the extension; the original name is always in the manifest.
+- **Kinds:** file attachments are saved; attached emails/events/contacts
+  (`attached-item`) are saved as `.eml`, `.ics` or `.vcf` (`.bin` otherwise)
+  from the download's Content-Type; cloud links (`link`) are recorded, never
+  fetched; inline images (`inline-image`, e.g. signature logos) are skipped
+  unless `--include-inline`. Inline non-images are saved.
+- **Never overwrites** and has no `--force`: each file is written to a temp
+  name in its directory and renamed into place; an existing name gets the next
+  free suffix.
+- **Manifest:** `<out>/attachments-live.csv`, append-only, RFC 4180, header
+  once. Columns: `folder,message_id,message_key,internet_message_id,received,from,subject,attachment_id,name,kind,content_type,size,sha256,path,status,error`.
+  `status` is `saved`, `skipped-inline`, `skipped-link` or `failed`; `path` is
+  relative to `<out>`; `size` is bytes written for saved rows, else Graph's
+  reported size. A retried attachment gets a new row, so one attachment can
+  appear as `failed` and later `saved`. **Formula neutralization:** subjects,
+  senders and names are attacker-controlled and the file is meant for Excel,
+  so any cell starting with `=`, `+`, `-`, `@`, tab or CR is prefixed with a
+  single quote `'`. Strip it if you need the raw value.
+- **Resume:** rerun the same command. State lives in `<out>/.export-state/`:
+  messages whose attachments all ended `saved` or skipped are skipped with no
+  attachment calls; a message with a failed attachment is retried, but its
+  already-saved attachments are not downloaded again. Temp files left by a
+  killed run are removed. A rerun over a finished mailbox saves nothing and
+  says "Nothing new to save."
+- **Failures:** one attachment failing is recorded (`failed` + error) and the
+  run continues; a folder that cannot be listed is reported in the summary.
+  An authentication failure aborts at once (exit 3); `--max-consecutive-failures`
+  (default 25) failed attachments in a row aborts (exit 1). On abort the
+  manifest is already flushed and the summary (with `aborted.reason`) is printed.
+- **Output:** a one-line progress note on stderr every 50 messages; the summary
+  on stdout (`--json` for machine use): folders walked/failed, messages
+  seen/already done/processed, attachments saved/already saved/skipped/failed,
+  bytes saved.
+- `--dry-run` walks the folders and prints how many messages with attachments
+  each holds; it writes nothing, not even `--out`. `--max-messages N` caps
+  messages processed in one run, for test slices.
+- **Not visited:** Graph's `hasAttachments` is `false` for a message whose only
+  attachments are inline, so such messages (typically just signature images)
+  are never listed. `--include-inline` only affects inline images on messages
+  that also carry a regular attachment.
 
 ### Sending
 | Command | Purpose |
@@ -283,7 +345,7 @@ Drafts are the safest way to send: compose, inspect, then send as a separate act
 
 Pagination flags are **not** global — each command declares its own flags and
 rejects anything else (see "Unknown flags fail closed" above). `--all` is
-accepted by `list`, `search`, `folders`, `draft`, and `attachments`; `--limit N`
+accepted by `list`, `search`, `folders`, `draft`, and `attachments download`; `--limit N`
 by `list`, `search`, and `draft`. The authoritative list is `COMMAND_FLAGS` in
 [`src/flagSpec.ts`](./src/flagSpec.ts), and `outlook <command> --help` prints it.
 

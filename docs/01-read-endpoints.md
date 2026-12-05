@@ -537,6 +537,14 @@ fs.writeFileSync(attachment.name, buf);
 ```
 `itemAttachment` and `referenceAttachment` have **no `contentBytes`** — don't attempt base64-decoding on those types; branch on `@odata.type` first.
 
+### 7.5 Bulk export (`outlook attachments export`)
+`attachments list`/`download` use the collection GET above, which embeds every attachment's base64 `contentBytes`. The bulk exporter avoids that:
+- Messages: `GET /me/mailFolders/{id}/messages?$filter=hasAttachments eq true[ and receivedDateTime ge {since}][ and receivedDateTime lt {before}]&$select=id,subject,from,receivedDateTime,internetMessageId&$top=100` — no `$orderby` (InefficientFilter, see §3). `hasAttachments` ignores inline attachments (message property table above), so inline-only messages are not visited.
+- Metadata: `GET /me/messages/{id}/attachments?$select=id,name,contentType,size,isInline`. `contentBytes` is not requested; if it is returned anyway it is ignored.
+- Bytes: `GET /me/messages/{id}/attachments/{attachmentId}/$value`, streamed to disk. For an `itemAttachment` this returns the item's MIME (`message/rfc822`), iCalendar or vCard rendering, saved as `.eml`/`.ics`/`.vcf` by response Content-Type. `referenceAttachment` is never fetched.
+- Folders: walked recursively through `/childFolders`.
+Not verified against a live tenant: that `$select` on the attachments collection suppresses `contentBytes`, and the exact Content-Type `$value` returns for event/contact item attachments.
+
 ---
 
 ## 8. Immutable IDs — operational landmine for a CLI that stores IDs
