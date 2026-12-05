@@ -99,7 +99,9 @@ export async function placeNoClobber(temp: string, dest: string): Promise<boolea
       throw copyError;
     }
   }
-  await unlink(temp);
+  // Best effort: the file is placed; a temp an antivirus scanner still holds
+  // is swept by the next run.
+  await unlink(temp).catch(() => undefined);
   return true;
 }
 

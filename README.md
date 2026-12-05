@@ -312,7 +312,8 @@ whole file in memory. Every Graph call is a GET, so it runs unchanged under an
   that also carry a regular attachment. Hidden folders are not walked (the
   folder listing does not pass `includeHiddenFolders`).
 - **Residual risks:** a lock held by another host is never taken over
-  automatically; Mark-of-the-Web is skipped silently on non-NTFS targets; a run
+  automatically, and a crashed run's pid reused by an unrelated process on the
+  same host makes its lock look alive (delete `run.lock` by hand); Mark-of-the-Web is skipped silently on non-NTFS targets; a run
   killed between placing a file and writing its manifest row leaves the file to
   be adopted by SHA-256 on the next run, but if the attachment changed on the
   server in between, the old file stays and the new one gets a ` (2)` name;

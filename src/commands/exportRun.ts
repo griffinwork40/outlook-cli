@@ -249,7 +249,7 @@ export class Exporter {
           return candidate;
         }
         if ((await local('place file', () => compareExisting(candidate, fresh))) === 'same') {
-          await local('place file', () => unlink(temp));
+          await unlink(temp).catch(() => undefined);
           allocator.claim(candidate);
           return candidate;
         }
