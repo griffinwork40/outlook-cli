@@ -17,6 +17,12 @@ export class AbortRun extends Error {
   }
 }
 
+/**
+ * A local error that concerns one attachment only (its file name cannot exist
+ * on this filesystem), so it fails that attachment instead of the run.
+ */
+export class AttachmentLocalError extends Error {}
+
 function code(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException | undefined)?.code;
 }
@@ -30,7 +36,7 @@ export async function local<T>(what: string, fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (error) {
-    if (error instanceof AbortRun) throw error;
+    if (error instanceof AbortRun || error instanceof AttachmentLocalError) throw error;
     throw localAbort(what, error);
   }
 }
@@ -64,24 +70,35 @@ export async function repairLines(path: string): Promise<void> {
  * tool re-saved it) and whose quoted cells may themselves contain line
  * breaks: cut back to the last line break that lies outside quotes, so an
  * unterminated quote cannot swallow later rows. Only the unterminated tail
- * after the last complete record is ever removed. `cut` performs the
- * truncate (the manifest routes it through its locked-file wait). Returns
- * the (repaired) text.
+ * after the last complete record is ever removed. The file is scanned in
+ * chunks (quote state carried across them), never read whole. `cut`
+ * performs the truncate (the manifest routes it through its locked-file
+ * wait). Returns the length in bytes of the (repaired) file.
  */
 export async function repairCsv(
   path: string,
   cut: (path: string, length: number) => Promise<void> = truncate,
-): Promise<string> {
-  const buf = await readOrEmpty(path);
+  chunkBytes = 64 * 1024,
+): Promise<number> {
   let quoted = false;
   let end = 0;
-  for (let i = 0; i < buf.length; i++) {
-    const b = buf[i];
-    if (b === 0x22) quoted = !quoted;
-    else if (b === 0x0a && !quoted) end = i + 1;
+  let pos = 0;
+  try {
+    for await (const chunk of createReadStream(path, { highWaterMark: chunkBytes })) {
+      const buf = chunk as Buffer;
+      for (let i = 0; i < buf.length; i++) {
+        const b = buf[i];
+        if (b === 0x22) quoted = !quoted;
+        else if (b === 0x0a && !quoted) end = pos + i + 1;
+      }
+      pos += buf.length;
+    }
+  } catch (error) {
+    if (code(error) === 'ENOENT') return 0;
+    throw error;
   }
-  if (end !== buf.length) await cut(path, end);
-  return buf.subarray(0, end).toString('utf8');
+  if (end !== pos) await cut(path, end);
+  return end;
 }
 
 /**
@@ -92,8 +109,22 @@ export async function repairCsv(
  * never leaves a partial file at `dest` (a copy could), and the run lock keeps
  * other runs out of the window between the check and the rename. Returns
  * false when `dest` already exists; the temp file is then left for the caller.
+ * ENAMETOOLONG throws AttachmentLocalError (fails that attachment only).
  */
 export async function placeNoClobber(temp: string, dest: string): Promise<boolean> {
+  try {
+    return await placeOnce(temp, dest);
+  } catch (error) {
+    // A name this filesystem cannot hold fails this attachment, not the run.
+    if (code(error) === 'ENAMETOOLONG') {
+      // The raw error text holds the path (the attachment name): keep it out.
+      throw new AttachmentLocalError('file name too long for this filesystem (ENAMETOOLONG)');
+    }
+    throw error;
+  }
+}
+
+async function placeOnce(temp: string, dest: string): Promise<boolean> {
   try {
     await link(temp, dest);
   } catch (error) {
@@ -132,7 +163,9 @@ export async function compareExisting(
     if (!st.isFile()) return 'different';
     size = st.size;
   } catch (error) {
-    if (code(error) === 'ENOENT') return 'absent';
+    // A name this filesystem cannot hold cannot hold a file either (a leftover
+    // intent for an ENAMETOOLONG placement must not abort the next start).
+    if (code(error) === 'ENOENT' || code(error) === 'ENAMETOOLONG') return 'absent';
     throw error;
   }
   if (size !== fresh.bytes) return 'different';

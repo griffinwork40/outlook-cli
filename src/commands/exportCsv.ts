@@ -10,6 +10,7 @@
  */
 
 import { appendFile, truncate } from 'node:fs/promises';
+import { readCsvRecords, type CsvRecord } from './exportCsvRead.js';
 import { repairCsv } from './exportFiles.js';
 
 export const MANIFEST_NAME = 'attachments-live.csv';
@@ -115,13 +116,18 @@ export class Manifest {
   }
 
   /**
-   * Repair a torn last row from a killed run, write the header when the file
-   * is absent or empty, and return the rows already recorded.
+   * Repair a torn last row from a killed run and write the header when the
+   * file is absent or empty. The rows already recorded are read with
+   * records(), one at a time.
    */
-  async open(): Promise<Record<string, string>[]> {
-    const text = await repairCsv(this.path, (p, n) => this.waitOut(() => this.truncateImpl(p, n)));
-    if (text === '') await this.write(`${MANIFEST_COLUMNS.join(',')}\r\n`);
-    return parseCsv(text);
+  async open(): Promise<void> {
+    const length = await repairCsv(this.path, (p, n) => this.waitOut(() => this.truncateImpl(p, n)));
+    if (length === 0) await this.write(`${MANIFEST_COLUMNS.join(',')}\r\n`);
+  }
+
+  /** Stream the recorded rows (call after open()), keeping only `fields`. */
+  records(fields?: readonly ManifestColumn[]): AsyncGenerator<CsvRecord> {
+    return readCsvRecords(this.path, fields);
   }
 
   async append(row: ManifestRow): Promise<void> {
@@ -129,7 +135,10 @@ export class Manifest {
   }
 }
 
-/** Parse RFC 4180 CSV (CRLF or LF records) into objects keyed by the header row. */
+/**
+ * Parse RFC 4180 CSV (CRLF or LF records) into objects keyed by the header
+ * row. For tests and small inputs; the run itself streams (exportCsvRead.ts).
+ */
 export function parseCsv(text: string): Record<string, string>[] {
   const rows: string[][] = [];
   let row: string[] = [];

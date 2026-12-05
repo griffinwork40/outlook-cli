@@ -66,13 +66,32 @@ function pidAlive(h: Holder): boolean {
   }
 }
 
-async function look(path: string): Promise<Seen> {
+/**
+ * The lock's mtime cannot be read (EACCES, EPERM, EIO, ...): its age is
+ * unknown, so it can be neither judged busy nor taken over. Stop with the
+ * real cause instead of reporting a run that may not exist.
+ */
+function statFailed(path: string, error: unknown): AbortRun {
+  const why = errCode(error) ?? (error instanceof Error ? error.message : String(error));
+  return new AbortRun(
+    `local write failed (lock): cannot read the run lock's status (${why}); ` +
+      `fix its permissions or remove it if no export is running; lock file: ${path}`,
+    1,
+  );
+}
+
+/**
+ * Read the lock. A stat failure other than ENOENT is `statError`: callers
+ * that only need "is it still ours" (heartbeat, release, takeover check)
+ * treat it as unreadable; a starter deciding busy-or-stale cannot (lookToStart).
+ */
+async function look(path: string): Promise<Seen | { statError: unknown }> {
   let mtimeMs: number;
   try {
     mtimeMs = (await stat(path)).mtimeMs;
   } catch (error) {
     if (errCode(error) === 'ENOENT') return 'gone';
-    return { holder: 'unreadable', mtimeMs: Date.now() };
+    return { statError: error };
   }
   try {
     const h = JSON.parse(await readFile(path, 'utf8')) as Holder;
@@ -81,6 +100,22 @@ async function look(path: string): Promise<Seen> {
     if (errCode(error) === 'ENOENT') return 'gone';
   }
   return { holder: 'unreadable', mtimeMs };
+}
+
+/** For a holder: a lock that cannot be stat-ed right now is unreadable (its mtime unknown, so never "the same"). */
+async function peek(path: string): Promise<Seen> {
+  const seen = await look(path);
+  return typeof seen === 'object' && 'statError' in seen ? { holder: 'unreadable', mtimeMs: Number.NaN } : seen;
+}
+
+/** For a starter: retry a failing stat briefly (antivirus), then abort with its cause. */
+async function lookToStart(path: string): Promise<Seen> {
+  for (let attempt = 0; ; attempt++) {
+    const seen = await look(path);
+    if (!(typeof seen === 'object' && 'statError' in seen)) return seen;
+    if (attempt >= 2) throw statFailed(path, seen.statError);
+    await new Promise((r) => setTimeout(r, 200));
+  }
 }
 
 const sameLock = (a: Seen, b: Seen) =>
@@ -121,7 +156,7 @@ async function takeOver(path: string, seen: Seen): Promise<void> {
     }
     throw error;
   }
-  if (!sameLock(await look(aside), seen)) {
+  if (!sameLock(await peek(aside), seen)) {
     // Not the lock we judged stale (a newer run's): restore it, never over
     // a lock that appeared meanwhile.
     await link(aside, path).catch(async (error: unknown) => {
@@ -141,7 +176,7 @@ export async function acquireLock(stateDir: string, opts: LockOptions = {}): Pro
   const me: Holder = { pid: process.pid, hostname: hostname(), startedAt: new Date().toISOString(), token };
   for (let attempt = 0; attempt < 5; attempt++) {
     if (await create(path, `${JSON.stringify(me)}\n`, token)) return hold(path, token, heartbeatMs);
-    const seen = await look(path);
+    const seen = await lookToStart(path);
     if (seen === 'gone') continue;
     const age = Date.now() - seen.mtimeMs;
     if (age < staleMs) {
@@ -162,10 +197,10 @@ function hold(path: string, token: string, heartbeatMs: number): RunLock {
   let beating = false;
   const verify = async (): Promise<boolean> => {
     if (lost !== undefined) return false;
-    let seen = await look(path);
+    let seen = await peek(path);
     // A starter checking a lock it judged stale moves it aside for a moment
     // and puts it back if it is ours: look again before concluding it is gone.
-    if (seen === 'gone') seen = await new Promise((r) => setTimeout(r, 250)).then(() => look(path));
+    if (seen === 'gone') seen = await new Promise((r) => setTimeout(r, 250)).then(() => peek(path));
     if (seen === 'gone') lost = 'the run lock was removed';
     else if (seen.holder !== 'unreadable' && seen.holder.token !== token) {
       lost = `the run lock was taken over by pid ${seen.holder.pid} on ${seen.holder.hostname}`;
@@ -192,7 +227,7 @@ function hold(path: string, token: string, heartbeatMs: number): RunLock {
     },
     async release() {
       clearInterval(timer);
-      const seen = await look(path);
+      const seen = await peek(path);
       if (seen !== 'gone' && seen.holder !== 'unreadable' && seen.holder.token === token) await takeOver(path, seen);
     },
   };

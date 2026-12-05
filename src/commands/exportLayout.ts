@@ -6,9 +6,10 @@
  *
  * `<key>` is the first 10 hex chars of sha256(message id): stable across runs
  * (ids are requested as ImmutableId) and short enough to leave path budget
- * for the name. Every full path is kept at or under MAX_PATH characters by
- * shortening the stem and keeping the extension — Windows is the production
- * target, so all joins go through node:path.
+ * for the name. Every full path is kept at or under MAX_PATH characters, and
+ * every file name at or under MAX_NAME_BYTES bytes of UTF-8, by shortening
+ * the stem and keeping the extension — Windows is the production target, so
+ * all joins go through node:path.
  */
 
 import { createHash } from 'node:crypto';
@@ -17,6 +18,8 @@ import { sanitizeFilename } from '../safeFilename.js';
 import type { Attachment } from '../types.js';
 
 export const MAX_PATH = 240;
+/** macOS (APFS/HFS+) and Linux (ext4 and most others) cap one name at 255 bytes of UTF-8. */
+export const MAX_NAME_BYTES = 255;
 const MIN_STEM = 4;
 
 export function messageKey(messageId: string): string {
@@ -72,11 +75,21 @@ export function isImage(a: Attachment): boolean {
   return IMAGE_EXTENSIONS.has(splitName(a.name ?? '').ext.toLowerCase());
 }
 
-/** Drop a trailing lone high surrogate left by slicing. */
-function cutStem(stem: string, max: number): string {
-  let out = stem.slice(0, max);
-  const last = out.charCodeAt(out.length - 1);
-  if (last >= 0xd800 && last <= 0xdbff) out = out.slice(0, -1);
+const utf8 = (s: string) => Buffer.byteLength(s, 'utf8');
+
+/**
+ * At most `max` UTF-16 units and `maxBytes` UTF-8 bytes of `stem`, cut on a
+ * code point boundary (never half a surrogate pair or a multi-byte sequence).
+ */
+function cutStem(stem: string, max: number, maxBytes: number): string {
+  let out = '';
+  let bytes = 0;
+  for (const cp of stem) {
+    const b = utf8(cp);
+    if (out.length + cp.length > max || bytes + b > maxBytes) break;
+    out += cp;
+    bytes += b;
+  }
   out = out.replace(/[. ]+$/, '');
   return out === '' ? '_' : out;
 }
@@ -100,7 +113,11 @@ export class NameAllocator {
       if (room < MIN_STEM) {
         throw new Error(`destination directory too long to fit a file name within ${MAX_PATH} characters`);
       }
-      const full = this.contained(`${stem.length > room ? cutStem(stem, room) : stem}${suffix}${ext}`);
+      // The name itself must also fit the per-name byte limit of POSIX hosts:
+      // 180 CJK characters are ~540 bytes and would fail with ENAMETOOLONG.
+      const byteRoom = MAX_NAME_BYTES - utf8(suffix) - utf8(ext);
+      const fits = stem.length <= room && utf8(stem) <= byteRoom;
+      const full = this.contained(`${fits ? stem : cutStem(stem, room, byteRoom)}${suffix}${ext}`);
       if (!this.claimed.has(full.toLowerCase())) yield full;
     }
     throw new Error(`no free file name for "${name}"`);

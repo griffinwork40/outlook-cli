@@ -32,16 +32,18 @@ describe('attachments export — CSV repair', () => {
   it('accepts LF-only record ends and keeps every complete row', async () => {
     const path = join(await tempOut(), 'm.csv');
     await writeFile(path, 'folder,status\nInbox,saved\n"multi\nline",failed\nInbox,"torn');
-    const text = await repairCsv(path);
+    const length = await repairCsv(path);
+    const text = await readFile(path, 'utf8');
     expect(text).toBe('folder,status\nInbox,saved\n"multi\nline",failed\n');
-    expect(await readFile(path, 'utf8')).toBe(text);
+    expect(length).toBe(Buffer.byteLength(text));
     expect(parseCsv(text)).toEqual([{ folder: 'Inbox', status: 'saved' }, { folder: 'multi\nline', status: 'failed' }]);
   });
 
   it('never truncates the header away', async () => {
     const path = join(await tempOut(), 'm.csv');
     await writeFile(path, 'folder,status\nInbox,sav');
-    expect(await repairCsv(path)).toBe('folder,status\n');
+    expect(await repairCsv(path)).toBe('folder,status\n'.length);
+    expect(await readFile(path, 'utf8')).toBe('folder,status\n');
   });
 
   it('waits out an Excel-locked file when cutting a torn row', async () => {
@@ -54,7 +56,7 @@ describe('attachments export — CSV repair', () => {
       await truncate(p, n);
     }) as unknown as typeof truncate;
     const m = new Manifest(path, { busyWaitMs: 1000, onBusy: (l) => lines.push(l), truncateImpl });
-    expect(await m.open()).toEqual([]);
+    await m.open();
     expect(lines).toHaveLength(1);
     expect(await readFile(path, 'utf8')).toBe('folder,status\r\n');
   });

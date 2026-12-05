@@ -26,7 +26,11 @@
 
 import { access, appendFile, mkdir, readFile, truncate } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
+import type { CsvRecord } from './exportCsvRead.js';
 import { repairLines } from './exportFiles.js';
+
+/** The manifest columns reconcile reads. */
+export const RECONCILE_FIELDS = ['message_id', 'attachment_id', 'status', 'path', 'size', 'sha256'] as const;
 
 export const STATE_DIR = '.export-state';
 
@@ -62,8 +66,14 @@ export class ExportState {
   private readonly paths = new Set<string>();
   /** Messages with any manifest row: an earlier run already tried them. */
   private readonly attempted = new Set<string>();
+  /** Attachments with a `failed` manifest row from an earlier run. */
+  private readonly failedKeys = new Set<string>();
 
-  static async load(outDir: string, manifestRows: Record<string, string>[] = []): Promise<ExportState> {
+  /** @param manifestRows the manifest's records, streamed one at a time (only RECONCILE_FIELDS are read). */
+  static async load(
+    outDir: string,
+    manifestRows: AsyncIterable<CsvRecord> | Iterable<CsvRecord> = [],
+  ): Promise<ExportState> {
     const state = new ExportState(join(outDir, STATE_DIR));
     await mkdir(state.dir, { recursive: true });
     await repairLines(state.doneFile);
@@ -82,12 +92,14 @@ export class ExportState {
   }
 
   /** Adopt manifest rows whose state record was lost to a kill between the two appends. */
-  private async reconcile(outDir: string, rows: Record<string, string>[]): Promise<void> {
-    for (const raw of rows) {
-      const r = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, unneutralize(v)]));
+  private async reconcile(outDir: string, rows: AsyncIterable<CsvRecord> | Iterable<CsvRecord>): Promise<void> {
+    for await (const raw of rows) {
+      const r: Partial<Record<(typeof RECONCILE_FIELDS)[number], string>> = {};
+      for (const f of RECONCILE_FIELDS) if (raw[f] !== undefined) r[f] = unneutralize(raw[f]);
       const m = r.message_id ?? '';
       const a = r.attachment_id ?? '';
       if (m !== '') this.attempted.add(m);
+      if (m !== '' && a !== '' && r.status === 'failed') this.failedKeys.add(key(m, a));
       if (m === '' || a === '' || this.saved.has(key(m, a))) continue;
       let rec: SavedRecord | undefined;
       if (r.status === 'skipped-inline' || r.status === 'skipped-link') {
@@ -114,6 +126,11 @@ export class ExportState {
   /** Did an earlier run already work on this message (it has a manifest row)? */
   wasAttempted(messageId: string): boolean {
     return this.attempted.has(messageId);
+  }
+
+  /** Did an earlier run record this attachment as `failed` (so a failure now is a retry)? */
+  failedBefore(messageId: string, attachmentId: string): boolean {
+    return this.failedKeys.has(key(messageId, attachmentId));
   }
 
   isDone(messageId: string): boolean {

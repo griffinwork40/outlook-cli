@@ -236,8 +236,10 @@ whole file in memory. Every Graph call is a GET, so it runs unchanged under an
   same sanitizer as `download` (path traversal, `CON`/`NUL`, `:` and other
   Windows hazards; Unicode bidi controls such as U+202E are stripped so
   `invoice\u202Efdp.exe` cannot display as `invoiceexe.pdf`). Same-name attachments get ` (2)`, ` (3)` suffixes. Full
-  paths are kept at or under 240 characters by shortening the name and keeping
-  the extension; the original name is always in the manifest.
+  paths are kept at or under 240 characters, and each file name at or under 255
+  bytes of UTF-8 (the macOS/Linux limit; long CJK or emoji names), by shortening
+  the name on a character boundary and keeping the extension; the original
+  name is always in the manifest.
 - **Kinds:** file attachments are saved; attached emails/events/contacts
   (`attached-item`) are saved as `.vcf` / `.ics` when the body starts with
   `BEGIN:VCARD` / `BEGIN:VCALENDAR`, else by the download's Content-Type, else
@@ -269,7 +271,10 @@ whole file in memory. Every Graph call is a GET, so it runs unchanged under an
   stale and taken over automatically whatever its pid or host (so a reused pid
   or a vanished host cannot block restarts forever); a same-host lock whose
   pid is dead is taken over at once; an unreadable lock (antivirus) is only
-  taken over once stale. Takeover is atomic (the stale lock is moved aside and
+  taken over once stale. A lock whose status cannot be read at all (stat
+  fails with EACCES, EIO, ...) stops the run at once (exit 1, reason
+  `local write failed (lock): cannot read the run lock's status (<code>)`
+  with the lock path), since its age is unknown. Takeover is atomic (the stale lock is moved aside and
   checked before it is discarded), so at most one starter proceeds. Release
   removes the lock only if it still carries this run's token. A run that finds
   its lock removed or taken over stops (exit 1, reason "the run lock was taken
@@ -292,7 +297,8 @@ whole file in memory. Every Graph call is a GET, so it runs unchanged under an
   killed run are removed. Each attachment is recorded manifest row first, state
   record second; a `saved` row whose state record was lost to a kill is adopted
   on the next run (if its file exists), and a torn last line in the manifest or
-  either state file is cut off before appending (the manifest accepts LF or
+  either state file is cut off before appending (the manifest is read as a
+  stream, never whole, and accepts LF or
   CRLF record ends, and its repair also waits out an Excel lock). A rerun therefore converges
   to one file and one `saved` row per attachment. A rerun over a finished
   mailbox saves nothing and says "Nothing new to save." — printed only when
@@ -304,12 +310,19 @@ whole file in memory. Every Graph call is a GET, so it runs unchanged under an
   filesystem error — manifest, state, directory, temp file, placement, disk
   full — at once (exit 1, reason `local write failed (...)`);
   `--max-consecutive-failures` (default 25) failures in a row (exit 1; any
-  saved/skipped/already-saved attachment resets the streak); no folder readable
+  saved/skipped/already-saved attachment resets the streak; only failures new
+  to this run count: an attachment that already has a `failed` row from an
+  earlier run, or an attachment listing that fails for a message an earlier
+  run already attempted, is still recorded and counted in `failed` but does
+  not extend the streak, so the same failing attachments cannot abort every
+  rerun at the same place); no folder readable
   at all (exit 1, `could not read any folder`); a `--skip-folder` entry that
   does not resolve (exit 1, before anything is exported); the run lock held,
   or lost mid-run (exit 1). `--skip-folder` or `--folder` with no value
   (including `--skip-folder=` or an empty variable) is a usage error (exit 2). If the manifest is locked by Excel (EBUSY / sharing violation) the
-  run waits up to 10 minutes for it to be closed, then aborts.
+  run waits up to 10 minutes for it to be closed, then aborts. A file name the
+  filesystem still rejects as too long (ENAMETOOLONG) fails only that
+  attachment (`failed` row), not the run.
 - **Exit codes:** 0 = finished (check `complete`), 1 = aborted, 2 = usage, 3 =
   authentication. A finished run with failed attachments, unreadable folders or
   a `--max-messages` cap still exits 0 but with `complete: false`.

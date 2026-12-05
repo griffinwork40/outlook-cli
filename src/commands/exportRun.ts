@@ -286,8 +286,8 @@ export class Exporter {
       }
       throw new Error(`no free file name for "${name}"`);
     } catch (error) {
-      // A name that cannot fit (path budget, traversal) fails this attachment
-      // only; a filesystem error has already become an AbortRun.
+      // A name that cannot fit (path budget, traversal, ENAMETOOLONG) fails
+      // this attachment only; any other filesystem error is already an AbortRun.
       await unlink(temp).catch(() => undefined);
       throw error;
     }
@@ -304,12 +304,25 @@ export class Exporter {
     else this.counts.skippedLink += 1;
   }
 
-  /** Record one failed attachment (or failed attachment listing); abort on auth or a failure streak. */
+  /**
+   * Record one failed attachment (or failed attachment listing); abort on
+   * auth or a failure streak. Only failures new to this run extend the
+   * streak: an attachment that already has a `failed` row from an earlier run
+   * (or, for a listing failure, which has no attachment id, a message an
+   * earlier run already attempted) is a retry, so the same always-failing
+   * attachments cannot abort every rerun at the same place. The row is still
+   * written and counted, so the run is never `complete`.
+   */
   private async fail(row: ManifestRow, error: unknown): Promise<void> {
     if (isAuthError(error)) throw new AbortRun(`authentication failed: ${errorText(error)}`, 3);
     await local('manifest', () => this.manifest.append({ ...row, status: 'failed', error: errorText(error) }));
     this.counts.failed += 1;
     this.ctx.err(`export: failed attachment in message ${row.message_key ?? '?'}: ${errorText(error)}`);
+    const m = String(row.message_id ?? '');
+    const retried = row.attachment_id == null
+      ? this.state.wasAttempted(m)
+      : this.state.failedBefore(m, String(row.attachment_id));
+    if (retried) return;
     this.consecutiveFailures += 1;
     if (this.consecutiveFailures >= this.opts.maxConsecutiveFailures) {
       throw new AbortRun(
