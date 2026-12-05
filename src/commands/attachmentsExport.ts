@@ -146,13 +146,22 @@ function renderSummary(s: { outDir: string; manifest: string; aborted: { reason:
       `${c.skippedLink} skipped-link, ${c.failed} failed`,
     `  bytes saved:  ${c.bytesSaved}`,
   ];
-  if (!s.aborted && c.saved === 0) lines.push('', 'Nothing new to save.');
+  if (!s.aborted && c.saved === 0 && c.failed === 0) lines.push('', 'Nothing new to save.');
   if (s.aborted) lines.push('', 'Rerun the same command to resume where it stopped.');
   return lines.join('\n');
 }
 
 /** Walk and count only; touches nothing on disk. */
 async function dryRun(ctx: CommandContext, outDir: string, filter: string): Promise<void> {
+  try {
+    await dryRunPlan(ctx, outDir, filter);
+  } catch (error) {
+    if (!isAuthError(error)) throw error;
+    throw new ExportAbortedError(`authentication failed: ${errorText(error)}`, 3);
+  }
+}
+
+async function dryRunPlan(ctx: CommandContext, outDir: string, filter: string): Promise<void> {
   const walked = await walk(ctx);
   const plan: { folder: string; messagesWithAttachments: number | null; error?: string }[] = [];
   for (const folder of walked.folders) {

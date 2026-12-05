@@ -161,6 +161,15 @@ describe('attachments export --dry-run', () => {
   });
 });
 
+describe('attachments export --dry-run auth', () => {
+  it('maps an auth failure to exit 3', async () => {
+    const box = tree();
+    box.failPaths = { '/me/mailFolders': 401 };
+    const t = exportCtx(['--out', await tempOut(), '--dry-run'], box);
+    await expect(attachmentsCommand.handler(t.ctx)).rejects.toMatchObject({ exitCode: 3 });
+  });
+});
+
 describe('attachments export under OUTLOOK_POLICY', () => {
   it('is not refused by a policy of {"allowCommands": []}', async () => {
     const out = await tempOut();
