@@ -231,6 +231,12 @@ export interface RequestSpec {
   url: string;
   headers?: Record<string, string>;
   body?: unknown;
+  /**
+   * Per-request timeout override (ms). Covers the whole exchange including
+   * reading the body, so streamed multi-MB downloads need more than the
+   * default REQUEST_TIMEOUT_MS. Absent = the default.
+   */
+  timeoutMs?: number;
 }
 
 /** Resolved runtime configuration. */
