@@ -60,22 +60,28 @@ export async function repairLines(path: string): Promise<void> {
 }
 
 /**
- * Same for the CSV manifest, whose records end in CRLF and whose quoted cells
- * may themselves contain CRLF: cut back to the last CRLF that lies outside
- * quotes, so an unterminated quote cannot swallow later rows. Returns the
- * (repaired) text.
+ * Same for the CSV manifest, whose records end in CRLF (or LF, if another
+ * tool re-saved it) and whose quoted cells may themselves contain line
+ * breaks: cut back to the last line break that lies outside quotes, so an
+ * unterminated quote cannot swallow later rows. Only the unterminated tail
+ * after the last complete record is ever removed. `cut` performs the
+ * truncate (the manifest routes it through its locked-file wait). Returns
+ * the (repaired) text.
  */
-export async function repairCsv(path: string): Promise<string> {
+export async function repairCsv(
+  path: string,
+  cut: (path: string, length: number) => Promise<void> = truncate,
+): Promise<string> {
   const buf = await readOrEmpty(path);
   let quoted = false;
-  let cut = 0;
+  let end = 0;
   for (let i = 0; i < buf.length; i++) {
     const b = buf[i];
     if (b === 0x22) quoted = !quoted;
-    else if (b === 0x0a && !quoted && buf[i - 1] === 0x0d) cut = i + 1;
+    else if (b === 0x0a && !quoted) end = i + 1;
   }
-  if (cut !== buf.length) await truncate(path, cut);
-  return buf.subarray(0, cut).toString('utf8');
+  if (end !== buf.length) await cut(path, end);
+  return buf.subarray(0, end).toString('utf8');
 }
 
 /**

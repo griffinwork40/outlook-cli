@@ -52,18 +52,24 @@ export function messageFilter(since?: string, before?: string): string {
   return parts.join(' and ');
 }
 
+/**
+ * `--skip-folder` with no value (`--skip-folder --json`, `--skip-folder=`, an
+ * empty shell variable) must not silently export the folder the caller meant
+ * to skip: it is a usage error, like `--folder` without a value.
+ */
 function skipList(ctx: CommandContext): string[] {
-  return ctx.args
-    .strAll('skip-folder')
-    .flatMap((v) => v.split(','))
-    .map((v) => v.trim())
-    .filter((v) => v !== '');
+  if (!ctx.args.has('skip-folder')) return [];
+  const raw = ctx.args.strAll('skip-folder');
+  const entries = raw.map((v) => v.split(',').map((x) => x.trim()).filter((x) => x !== ''));
+  if (ctx.args.str('skip-folder') === undefined || raw.length === 0 || entries.some((e) => e.length === 0)) {
+    throw new UsageError('--skip-folder requires a folder name or id (comma-separated for several)');
+  }
+  return entries.flat();
 }
 
 /** Resolve skips and walk. Throws AbortRun when the run must not start. */
 async function walk(ctx: CommandContext): Promise<WalkResult> {
   const root = ctx.args.str('folder');
-  if (ctx.args.has('folder') && root === undefined) throw new UsageError('--folder requires a folder name or id');
   let skip: Set<string>;
   try {
     skip = await resolveSkipIds(ctx.client, skipList(ctx));
@@ -91,6 +97,8 @@ export async function exportHandler(ctx: CommandContext): Promise<void> {
   const maxMessages = positiveInt(ctx, 'max-messages');
   const maxConsecutiveFailures = positiveInt(ctx, 'max-consecutive-failures') ?? 25;
   const filter = messageFilter(since, before);
+  if (ctx.args.has('folder') && ctx.args.str('folder') === undefined) throw new UsageError('--folder requires a folder name or id');
+  skipList(ctx); // validate before anything touches Graph or disk
 
   if (ctx.dryRun) return dryRun(ctx, outDir, filter);
 

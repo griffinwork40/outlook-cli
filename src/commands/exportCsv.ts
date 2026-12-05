@@ -9,7 +9,7 @@
  * a formula (CSV/formula injection).
  */
 
-import { appendFile } from 'node:fs/promises';
+import { appendFile, truncate } from 'node:fs/promises';
 import { repairCsv } from './exportFiles.js';
 
 export const MANIFEST_NAME = 'attachments-live.csv';
@@ -61,6 +61,7 @@ export interface ManifestOptions {
   onBusy?: (message: string) => void;
   platform?: string;
   appendImpl?: typeof appendFile;
+  truncateImpl?: typeof truncate;
 }
 
 /**
@@ -77,24 +78,31 @@ export class Manifest {
   private readonly onBusy: (message: string) => void;
   private readonly platform: string;
   private readonly appendImpl: typeof appendFile;
+  private readonly truncateImpl: typeof truncate;
 
   constructor(readonly path: string, opts: ManifestOptions = {}) {
     this.busyWaitMs = opts.busyWaitMs ?? 10 * 60_000;
     this.onBusy = opts.onBusy ?? (() => undefined);
     this.platform = opts.platform ?? process.platform;
     this.appendImpl = opts.appendImpl ?? appendFile;
+    this.truncateImpl = opts.truncateImpl ?? truncate;
   }
 
   private busy(code: string): boolean {
     return code === 'EBUSY' || (this.platform === 'win32' && (code === 'EPERM' || code === 'EACCES'));
   }
 
-  private async write(text: string): Promise<void> {
+  private write(text: string): Promise<void> {
+    return this.waitOut(() => this.appendImpl(this.path, text));
+  }
+
+  /** Run one write, waiting out a locked file (Excel) for up to busyWaitMs. */
+  private async waitOut(fn: () => Promise<void>): Promise<void> {
     const deadline = Date.now() + this.busyWaitMs;
     let warned = false;
     for (;;) {
       try {
-        await this.appendImpl(this.path, text);
+        await fn();
         return;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code ?? '';
@@ -111,7 +119,7 @@ export class Manifest {
    * is absent or empty, and return the rows already recorded.
    */
   async open(): Promise<Record<string, string>[]> {
-    const text = await repairCsv(this.path);
+    const text = await repairCsv(this.path, (p, n) => this.waitOut(() => this.truncateImpl(p, n)));
     if (text === '') await this.write(`${MANIFEST_COLUMNS.join(',')}\r\n`);
     return parseCsv(text);
   }
@@ -121,7 +129,7 @@ export class Manifest {
   }
 }
 
-/** Parse RFC 4180 CSV (CRLF records) into objects keyed by the header row. */
+/** Parse RFC 4180 CSV (CRLF or LF records) into objects keyed by the header row. */
 export function parseCsv(text: string): Record<string, string>[] {
   const rows: string[][] = [];
   let row: string[] = [];
@@ -136,6 +144,7 @@ export function parseCsv(text: string): Record<string, string>[] {
     } else if (ch === '"') quoted = true;
     else if (ch === ',') { row.push(cell); cell = ''; }
     else if (ch === '\r' && text[i + 1] === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; i++; }
+    else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
     else cell += ch;
   }
   const [header = [], ...body] = rows;
