@@ -10,6 +10,7 @@
 import { vi } from 'vitest';
 import { parseArgs } from '../args.js';
 import { GraphClient } from '../client.js';
+import type { ResolvedAccount } from '../accounts.js';
 import type { Authenticator } from '../auth.js';
 import type { CommandContext } from '../command.js';
 
@@ -50,7 +51,7 @@ export interface TestCtx {
 export function makeCtx(
   argv: string[],
   env: Record<string, string | undefined> = {},
-  options: { command?: string } = {},
+  options: { command?: string; account?: ResolvedAccount } = {},
 ): TestCtx {
   const out: string[] = [];
   const err: string[] = [];
@@ -64,6 +65,7 @@ export function makeCtx(
     ...(options.command !== undefined ? { command: options.command } : {}),
     client,
     auth: stubAuth,
+    ...(options.account !== undefined ? { account: options.account } : {}),
     env,
     out: (line) => out.push(line),
     err: (line) => err.push(line),
