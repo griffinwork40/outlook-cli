@@ -116,6 +116,9 @@ async function takeOver(path: string, seen: Seen): Promise<void> {
     await rename(path, aside);
   } catch (error) {
     if (errCode(error) === 'ENOENT') return; // someone else moved it first
+    if (['EBUSY', 'EPERM', 'EACCES'].includes(errCode(error) ?? '')) {
+      throw busy(path, 'a lock that is in use and cannot be moved right now');
+    }
     throw error;
   }
   if (!sameLock(await look(aside), seen)) {
@@ -159,7 +162,10 @@ function hold(path: string, token: string, heartbeatMs: number): RunLock {
   let beating = false;
   const verify = async (): Promise<boolean> => {
     if (lost !== undefined) return false;
-    const seen = await look(path);
+    let seen = await look(path);
+    // A starter checking a lock it judged stale moves it aside for a moment
+    // and puts it back if it is ours: look again before concluding it is gone.
+    if (seen === 'gone') seen = await new Promise((r) => setTimeout(r, 250)).then(() => look(path));
     if (seen === 'gone') lost = 'the run lock was removed';
     else if (seen.holder !== 'unreadable' && seen.holder.token !== token) {
       lost = `the run lock was taken over by pid ${seen.holder.pid} on ${seen.holder.hostname}`;
