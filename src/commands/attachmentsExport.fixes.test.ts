@@ -4,7 +4,7 @@
  * aborts and --max-messages forward progress.
  */
 
-import { readFile, truncate, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, truncate, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { UsageError } from '../errors.js';
@@ -76,3 +76,48 @@ describe('attachments export — --skip-folder without a value', () => {
   });
 });
 
+
+describe('attachments export — reconcile confinement', () => {
+  it('a manifest row whose path leaves --out is not adopted', async () => {
+    const root = await tempOut();
+    const out = join(root, 'out');
+    await mkdir(out);
+    await writeFile(join(root, 'outside.txt'), 'x');
+    const header = 'folder,message_id,message_key,internet_message_id,received,from,subject,attachment_id,name,kind,content_type,size,sha256,path,status,error';
+    await writeFile(join(out, 'attachments-live.csv'), `${header}\r\nInbox,M1,k,,,,,a1,one.txt,file,,1,h,../outside.txt,saved,\r\n`);
+    const { error, t } = await run(['--out', out, '--json']);
+    expect(error).toBeUndefined();
+    expect(JSON.parse(t.out.join('\n')).attachments).toMatchObject({ saved: 1, alreadySaved: 0 });
+  });
+});
+
+describe('attachments export — dry-run abort', () => {
+  it('prints the dry-run summary with aborted before exiting non-zero', async () => {
+    const { error, t } = await run(['--out', await tempOut(), '--dry-run', '--json', '--skip-folder', 'F-TYPO']);
+    expect((error as { exitCode: number }).exitCode).toBe(1);
+    const summary = JSON.parse(t.out.join('\n'));
+    expect(summary).toMatchObject({ dryRun: true, totalMessages: 0, aborted: { reason: expect.stringMatching(/F-TYPO/) } });
+  });
+});
+
+describe('attachments export — --max-messages forward progress', () => {
+  it('messages that failed in an earlier run do not count toward the cap', async () => {
+    const out = await tempOut();
+    const box: FakeMailbox = {
+      folders: [{ id: 'F1', displayName: 'Inbox', wellKnown: 'inbox' }],
+      messages: {
+        F1: [
+          { id: 'M1', attachments: [{ id: 'bad', name: 'bad.txt', body: 'b' }] },
+          { id: 'M2', attachments: [{ id: 'good', name: 'good.txt', body: 'g' }] },
+        ],
+      },
+      failPaths: { '/attachments/bad/$value': 500 },
+    };
+    const first = await run(['--out', out, '--json', '--max-messages', '1'], box);
+    expect(JSON.parse(first.t.out.join('\n'))).toMatchObject({ capped: true, attachments: { failed: 1, saved: 0 } });
+    const second = await run(['--out', out, '--json', '--max-messages', '1'], box);
+    const s = JSON.parse(second.t.out.join('\n'));
+    expect(s.attachments).toMatchObject({ saved: 1, failed: 1 });
+    expect(s.messages.processed).toBe(2);
+  });
+});

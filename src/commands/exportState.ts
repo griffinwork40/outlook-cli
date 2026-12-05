@@ -60,6 +60,8 @@ export class ExportState {
   }
 
   private readonly paths = new Set<string>();
+  /** Messages with any manifest row: an earlier run already tried them. */
+  private readonly attempted = new Set<string>();
 
   static async load(outDir: string, manifestRows: Record<string, string>[] = []): Promise<ExportState> {
     const state = new ExportState(join(outDir, STATE_DIR));
@@ -85,6 +87,7 @@ export class ExportState {
       const r = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, unneutralize(v)]));
       const m = r.message_id ?? '';
       const a = r.attachment_id ?? '';
+      if (m !== '') this.attempted.add(m);
       if (m === '' || a === '' || this.saved.has(key(m, a))) continue;
       let rec: SavedRecord | undefined;
       if (r.status === 'skipped-inline' || r.status === 'skipped-link') {
@@ -106,6 +109,11 @@ export class ExportState {
   /** Is this relative path already the recorded file of some attachment? */
   isRecordedPath(rel: string): boolean {
     return this.paths.has(rel.toLowerCase());
+  }
+
+  /** Did an earlier run already work on this message (it has a manifest row)? */
+  wasAttempted(messageId: string): boolean {
+    return this.attempted.has(messageId);
   }
 
   isDone(messageId: string): boolean {

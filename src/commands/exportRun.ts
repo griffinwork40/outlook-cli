@@ -71,9 +71,16 @@ export class Exporter {
     readonly counts: ExportCounts = newCounts(),
   ) {}
 
-  /** True once --max-messages is reached. */
+  /** Messages processed that no earlier run had attempted; only these count toward --max-messages. */
+  private fresh = 0;
+
+  /**
+   * True once --max-messages is reached. A message an earlier run already
+   * attempted (it failed then) does not count, so a run of always-failing
+   * messages cannot cap every rerun before it makes progress.
+   */
   get capped(): boolean {
-    return this.opts.maxMessages !== undefined && this.counts.messagesProcessed >= this.opts.maxMessages;
+    return this.opts.maxMessages !== undefined && this.fresh >= this.opts.maxMessages;
   }
 
   async exportFolder(folder: FolderNode): Promise<void> {
@@ -116,6 +123,7 @@ export class Exporter {
       return;
     }
     c.messagesProcessed += 1;
+    if (!this.state.wasAttempted(message.id)) this.fresh += 1;
 
     const base: ManifestRow = {
       folder: folder.path,

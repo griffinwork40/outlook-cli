@@ -175,13 +175,19 @@ function finish(ctx: CommandContext, outDir: string, c: ExportCounts, capped: bo
 
 /** Walk and count only; touches nothing on disk. */
 async function dryRun(ctx: CommandContext, outDir: string, filter: string): Promise<void> {
+  let aborted: AbortRun;
   try {
-    await dryRunPlan(ctx, outDir, filter);
+    return await dryRunPlan(ctx, outDir, filter);
   } catch (error) {
-    if (error instanceof AbortRun) throw new ExportAbortedError(error.reason, error.exitCode);
-    if (!isAuthError(error)) throw error;
-    throw new ExportAbortedError(`authentication failed: ${errorText(error)}`, 3);
+    if (error instanceof AbortRun) aborted = error;
+    else if (isAuthError(error)) aborted = new AbortRun(`authentication failed: ${errorText(error)}`, 3);
+    else throw error;
   }
+  // Same shape as a finished dry run, so the caller always gets a summary.
+  emit(ctx, { dryRun: true, outDir, filter, folders: [], foldersFailed: [], totalMessages: 0, aborted: { reason: aborted.reason } }, () =>
+    `DRY RUN — nothing was written. Aborted: ${aborted.reason}`,
+  );
+  throw new ExportAbortedError(aborted.reason, aborted.exitCode);
 }
 
 async function dryRunPlan(ctx: CommandContext, outDir: string, filter: string): Promise<void> {
@@ -200,7 +206,7 @@ async function dryRunPlan(ctx: CommandContext, outDir: string, filter: string): 
   }
   const total = plan.reduce((sum, p) => sum + (p.messagesWithAttachments ?? 0), 0);
   const failed = walked.failed.map((f) => ({ path: f.path, error: f.error }));
-  emit(ctx, { dryRun: true, outDir, filter, folders: plan, foldersFailed: failed, totalMessages: total }, () =>
+  emit(ctx, { dryRun: true, outDir, filter, folders: plan, foldersFailed: failed, totalMessages: total, aborted: null }, () =>
     [
       'DRY RUN — nothing was written. Messages with attachments per folder:',
       '',
