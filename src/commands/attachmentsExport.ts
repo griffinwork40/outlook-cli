@@ -114,7 +114,7 @@ export async function exportHandler(ctx: CommandContext): Promise<void> {
       await mkdir(join(outDir, STATE_DIR), { recursive: true });
       return acquireLock(join(outDir, STATE_DIR));
     });
-    const manifest = new Manifest(join(outDir, MANIFEST_NAME));
+    const manifest = new Manifest(join(outDir, MANIFEST_NAME), { onBusy: (line) => ctx.err(line) });
     const rows = await local('manifest', () => manifest.open());
     const state = await local('state', () => ExportState.load(outDir, rows));
     exporter = new Exporter(

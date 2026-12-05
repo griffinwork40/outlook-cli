@@ -170,3 +170,26 @@ describe('attachments export — run lock', () => {
     expect((await readdir(dir)).sort()).toEqual(['dest', 'free']);
   });
 });
+
+describe('attachments export — manifest held open by Excel', () => {
+  it('waits out a transient EBUSY on win32, then gives up with the error', async () => {
+    const { Manifest } = await import('./exportCsv.js');
+    const out = await tempOut();
+    const lines: string[] = [];
+    let failures = 2;
+    const appendImpl = (async (p: string, text: string) => {
+      if (failures-- > 0) throw Object.assign(new Error('busy'), { code: 'EPERM' });
+      await appendFile(p, text);
+    }) as unknown as typeof appendFile;
+    const m = new Manifest(csvPath(out), { busyWaitMs: 1000, onBusy: (l) => lines.push(l), platform: 'win32', appendImpl });
+    await m.open();
+    expect(lines).toHaveLength(1);
+    expect(await readFile(csvPath(out), 'utf8')).toMatch(/^folder,message_id/);
+    const stuck = new Manifest(csvPath(out), {
+      busyWaitMs: 30,
+      platform: 'linux',
+      appendImpl: (async () => { throw Object.assign(new Error('nope'), { code: 'EPERM' }); }) as unknown as typeof appendFile,
+    });
+    await expect(stuck.append({ folder: 'x' })).rejects.toThrow('nope');
+  });
+});

@@ -89,7 +89,7 @@ export async function placeNoClobber(temp: string, dest: string): Promise<boolea
     await link(temp, dest);
   } catch (error) {
     if (code(error) === 'EEXIST') return false;
-    if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK', 'EINVAL'].includes(code(error) ?? '')) {
+    if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK', 'EINVAL', 'EISDIR'].includes(code(error) ?? '')) {
       throw error;
     }
     try {

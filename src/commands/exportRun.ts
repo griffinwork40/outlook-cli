@@ -218,14 +218,7 @@ export class Exporter {
       const ext = itemExtension(result.head, res.headers.get('content-type'));
       if (!name.toLowerCase().endsWith(ext)) name = `${name}${ext}`;
     }
-    const finalPath = await local('place file', async () => {
-      try {
-        return await this.place(temp, name, allocator, result);
-      } catch (error) {
-        await unlink(temp).catch(() => undefined);
-        throw error;
-      }
-    });
+    const finalPath = await this.place(temp, name, allocator, result);
     const rel = relative(this.opts.outDir, finalPath);
     // Manifest row first, state record second: a kill between them is
     // reconciled on the next load (ExportState adopts the saved row).
@@ -248,19 +241,26 @@ export class Exporter {
    * it: adopt it instead of writing a ` (2)` duplicate.
    */
   private async place(temp: string, name: string, allocator: NameAllocator, fresh: StreamResult): Promise<string> {
-    for (const candidate of allocator.candidates(name)) {
-      if (this.state.isRecordedPath(relative(this.opts.outDir, candidate))) continue;
-      if (await placeNoClobber(temp, candidate)) {
-        allocator.claim(candidate);
-        return candidate;
+    try {
+      for (const candidate of allocator.candidates(name)) {
+        if (this.state.isRecordedPath(relative(this.opts.outDir, candidate))) continue;
+        if (await local('place file', () => placeNoClobber(temp, candidate))) {
+          allocator.claim(candidate);
+          return candidate;
+        }
+        if ((await local('place file', () => compareExisting(candidate, fresh))) === 'same') {
+          await local('place file', () => unlink(temp));
+          allocator.claim(candidate);
+          return candidate;
+        }
       }
-      if ((await compareExisting(candidate, fresh)) === 'same') {
-        await unlink(temp);
-        allocator.claim(candidate);
-        return candidate;
-      }
+      throw new Error(`no free file name for "${name}"`);
+    } catch (error) {
+      // A name that cannot fit (path budget, traversal) fails this attachment
+      // only; a filesystem error has already become an AbortRun.
+      await unlink(temp).catch(() => undefined);
+      throw error;
     }
-    throw new Error(`no free file name for "${name}"`);
   }
 
   private async skip(messageId: string, attachmentId: string, row: ManifestRow): Promise<void> {

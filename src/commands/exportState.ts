@@ -77,7 +77,8 @@ export class ExportState {
 
   /** Adopt manifest rows whose state record was lost to a kill between the two appends. */
   private async reconcile(outDir: string, rows: Record<string, string>[]): Promise<void> {
-    for (const r of rows) {
+    for (const raw of rows) {
+      const r = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, unneutralize(v)]));
       const m = r.message_id ?? '';
       const a = r.attachment_id ?? '';
       if (m === '' || a === '' || this.saved.has(key(m, a))) continue;
@@ -119,6 +120,11 @@ export class ExportState {
     this.done.add(messageId);
     await appendFile(this.doneFile, `${messageId}\n`);
   }
+}
+
+/** Undo csvCell's formula neutralization (a leading quote before = + - @ TAB CR). */
+function unneutralize(v: string): string {
+  return /^'[=+\-@\t\r]/.test(v) ? v.slice(1) : v;
 }
 
 function key(m: string, a: string): string {

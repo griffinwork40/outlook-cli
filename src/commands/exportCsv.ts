@@ -56,12 +56,55 @@ export function csvLine(row: ManifestRow): string {
   return `${MANIFEST_COLUMNS.map((c) => csvCell(row[c])).join(',')}\r\n`;
 }
 
+export interface ManifestOptions {
+  busyWaitMs?: number;
+  onBusy?: (message: string) => void;
+  platform?: string;
+  appendImpl?: typeof appendFile;
+}
+
 /**
  * Writes rows as they happen (one appendFile per row), so a killed run loses
  * at most the row in flight and "flush on abort" needs no buffering logic.
  */
 export class Manifest {
-  constructor(readonly path: string) {}
+  /**
+   * Excel on Windows holds an open CSV with a share lock, so appends fail
+   * with EBUSY/EPERM while a human looks at it. Wait (up to busyWaitMs) for
+   * the file to be closed rather than aborting an unattended run at once.
+   */
+  private readonly busyWaitMs: number;
+  private readonly onBusy: (message: string) => void;
+  private readonly platform: string;
+  private readonly appendImpl: typeof appendFile;
+
+  constructor(readonly path: string, opts: ManifestOptions = {}) {
+    this.busyWaitMs = opts.busyWaitMs ?? 10 * 60_000;
+    this.onBusy = opts.onBusy ?? (() => undefined);
+    this.platform = opts.platform ?? process.platform;
+    this.appendImpl = opts.appendImpl ?? appendFile;
+  }
+
+  private busy(code: string): boolean {
+    return code === 'EBUSY' || (this.platform === 'win32' && (code === 'EPERM' || code === 'EACCES'));
+  }
+
+  private async write(text: string): Promise<void> {
+    const deadline = Date.now() + this.busyWaitMs;
+    let warned = false;
+    for (;;) {
+      try {
+        await this.appendImpl(this.path, text);
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code ?? '';
+        if (!this.busy(code) || Date.now() >= deadline) throw error;
+        if (!warned) this.onBusy(`export: ${this.path} is locked (${code}; open in Excel?) — waiting for it to be closed`);
+        warned = true;
+        await new Promise((r) => setTimeout(r, Math.min(1000, Math.max(10, this.busyWaitMs / 10))));
+      }
+    }
+  }
 
   /**
    * Repair a torn last row from a killed run, write the header when the file
@@ -69,12 +112,12 @@ export class Manifest {
    */
   async open(): Promise<Record<string, string>[]> {
     const text = await repairCsv(this.path);
-    if (text === '') await appendFile(this.path, `${MANIFEST_COLUMNS.join(',')}\r\n`);
+    if (text === '') await this.write(`${MANIFEST_COLUMNS.join(',')}\r\n`);
     return parseCsv(text);
   }
 
   async append(row: ManifestRow): Promise<void> {
-    await appendFile(this.path, csvLine(row));
+    await this.write(csvLine(row));
   }
 }
 
