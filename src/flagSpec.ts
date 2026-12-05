@@ -22,7 +22,7 @@
 import { UsageError } from './errors.js';
 
 /** Accepted on every command, so each entry below lists only its own flags. */
-export const GLOBAL_FLAGS: readonly string[] = ['json', 'dry-run', 'help', 'h'];
+export const GLOBAL_FLAGS: readonly string[] = ['json', 'dry-run', 'help', 'h', 'account'];
 
 /** Shared by the four compose surfaces (send/reply-family/draft) via compose.ts. */
 const COMPOSE_FLAGS: readonly string[] = [
