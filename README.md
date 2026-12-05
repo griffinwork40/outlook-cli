@@ -234,17 +234,32 @@ whole file in memory. Every Graph call is a GET, so it runs unchanged under an
   message's `receivedDateTime` in UTC (`<out>/undated/L<key>/` when missing)
   and `<key>` is the first 10 hex of sha256(message id). Names go through the
   same sanitizer as `download` (path traversal, `CON`/`NUL`, `:` and other
-  Windows hazards). Same-name attachments get ` (2)`, ` (3)` suffixes. Full
+  Windows hazards; Unicode bidi controls such as U+202E are stripped so
+  `invoice\u202Efdp.exe` cannot display as `invoiceexe.pdf`). Same-name attachments get ` (2)`, ` (3)` suffixes. Full
   paths are kept at or under 240 characters by shortening the name and keeping
   the extension; the original name is always in the manifest.
 - **Kinds:** file attachments are saved; attached emails/events/contacts
-  (`attached-item`) are saved as `.eml`, `.ics` or `.vcf` (`.bin` otherwise)
-  from the download's Content-Type; cloud links (`link`) are recorded, never
+  (`attached-item`) are saved as `.vcf` / `.ics` when the body starts with
+  `BEGIN:VCARD` / `BEGIN:VCALENDAR`, else by the download's Content-Type, else
+  `.eml`; cloud links (`link`) are recorded, never
   fetched; inline images (`inline-image`, e.g. signature logos) are skipped
   unless `--include-inline`. Inline non-images are saved.
-- **Never overwrites** and has no `--force`: each file is written to a temp
-  name in its directory and renamed into place; an existing name gets the next
-  free suffix.
+- **Never overwrites** and has no `--force` (or `--all`): each file is written
+  to a temp name in its directory and placed with a hard link (or an exclusive
+  copy where links are unsupported), which fails rather than replace an
+  existing file; an existing name gets the next free suffix. If the existing
+  file is byte-identical (SHA-256) and no recorded attachment owns it — a run
+  killed after placing it — it is adopted instead of duplicated.
+- **Mark-of-the-Web:** on Windows every saved file gets a `:Zone.Identifier`
+  stream (`ZoneId=3`, Internet), so SmartScreen and Office Protected View
+  treat it as downloaded. Best effort: silently skipped on volumes without
+  alternate data streams (FAT32/exFAT, many network shares).
+- **Run lock:** `<out>/.export-state/run.lock` holds pid, hostname and start
+  time. A second run against the same `--out` while the first is alive aborts
+  at once (exit 1, "another attachments export is already running") and
+  touches nothing. A lock left by a crashed run on the same host is taken over
+  automatically; a lock from another host is treated as alive (delete it by
+  hand if you know that run is gone).
 - **Manifest:** `<out>/attachments-live.csv`, append-only, RFC 4180, header
   once. Columns: `folder,message_id,message_key,internet_message_id,received,from,subject,attachment_id,name,kind,content_type,size,sha256,path,status,error`.
   `status` is `saved`, `skipped-inline`, `skipped-link` or `failed`; `path` is
@@ -258,24 +273,51 @@ whole file in memory. Every Graph call is a GET, so it runs unchanged under an
   messages whose attachments all ended `saved` or skipped are skipped with no
   attachment calls; a message with a failed attachment is retried, but its
   already-saved attachments are not downloaded again. Temp files left by a
-  killed run are removed. A rerun over a finished mailbox saves nothing and
-  says "Nothing new to save."
-- **Failures:** one attachment failing is recorded (`failed` + error) and the
-  run continues; a folder that cannot be listed is reported in the summary.
-  An authentication failure aborts at once (exit 3); `--max-consecutive-failures`
-  (default 25) failed attachments in a row aborts (exit 1). On abort the
-  manifest is already flushed and the summary (with `aborted.reason`) is printed.
-- **Output:** a one-line progress note on stderr every 50 messages; the summary
-  on stdout (`--json` for machine use): folders walked/failed, messages
-  seen/already done/processed, attachments saved/already saved/skipped/failed,
-  bytes saved.
+  killed run are removed. Each attachment is recorded manifest row first, state
+  record second; a `saved` row whose state record was lost to a kill is adopted
+  on the next run (if its file exists), and a torn last line in the manifest or
+  either state file is cut off before appending. A rerun therefore converges
+  to one file and one `saved` row per attachment. A rerun over a finished
+  mailbox saves nothing and says "Nothing new to save." — printed only when
+  the run is `complete`.
+- **Failures:** one attachment failing to download (network, Graph 403/404/429
+  after retries, a body cut off mid-stream) is recorded (`failed` + error) and
+  the run continues; a folder that cannot be listed is reported. Aborts (summary
+  printed, `aborted.reason` set): authentication failure (exit 3); any local
+  filesystem error — manifest, state, directory, temp file, placement, disk
+  full — at once (exit 1, reason `local write failed (...)`);
+  `--max-consecutive-failures` (default 25) failures in a row (exit 1; any
+  saved/skipped/already-saved attachment resets the streak); no folder readable
+  at all (exit 1, `could not read any folder`); a `--skip-folder` entry that
+  does not resolve (exit 1, before anything is exported); the run lock held
+  (exit 1). If the manifest is locked by Excel (EBUSY / sharing violation) the
+  run waits up to 10 minutes for it to be closed, then aborts.
+- **Exit codes:** 0 = finished (check `complete`), 1 = aborted, 2 = usage, 3 =
+  authentication. A finished run with failed attachments, unreadable folders or
+  a `--max-messages` cap still exits 0 but with `complete: false`.
+- **Output:** on stderr, a progress line every 50 messages, one line per failed
+  attachment (`export: failed attachment in message <key>: <error>`, no subject
+  or file name) and one per unreadable folder. The summary on stdout (`--json`
+  for machine use): `complete` (true only if nothing failed anywhere, not
+  aborted and not capped), `capped`, folders walked/failed, messages seen/already
+  done/processed, attachments saved/already saved/skipped/failed, bytes saved,
+  `aborted`. An incomplete run prints `Incomplete: N attachment(s) failed, M
+  folder(s) could not be read`.
 - `--dry-run` walks the folders and prints how many messages with attachments
   each holds; it writes nothing, not even `--out`. `--max-messages N` caps
   messages processed in one run, for test slices.
 - **Not visited:** Graph's `hasAttachments` is `false` for a message whose only
   attachments are inline, so such messages (typically just signature images)
   are never listed. `--include-inline` only affects inline images on messages
-  that also carry a regular attachment.
+  that also carry a regular attachment. Hidden folders are not walked (the
+  folder listing does not pass `includeHiddenFolders`).
+- **Residual risks:** a lock held by another host is never taken over
+  automatically; Mark-of-the-Web is skipped silently on non-NTFS targets; a run
+  killed between placing a file and writing its manifest row leaves the file to
+  be adopted by SHA-256 on the next run, but if the attachment changed on the
+  server in between, the old file stays and the new one gets a ` (2)` name;
+  a `failed` row stays in the manifest after a later `saved` row for the same
+  attachment.
 
 ### Sending
 | Command | Purpose |
