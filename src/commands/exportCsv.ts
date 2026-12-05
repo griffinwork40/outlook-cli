@@ -9,7 +9,8 @@
  * a formula (CSV/formula injection).
  */
 
-import { appendFile, stat } from 'node:fs/promises';
+import { appendFile } from 'node:fs/promises';
+import { repairCsv } from './exportFiles.js';
 
 export const MANIFEST_NAME = 'attachments-live.csv';
 
@@ -62,18 +63,38 @@ export function csvLine(row: ManifestRow): string {
 export class Manifest {
   constructor(readonly path: string) {}
 
-  /** Write the header only when the file is absent or empty. */
-  async open(): Promise<void> {
-    let size = 0;
-    try {
-      size = (await stat(this.path)).size;
-    } catch {
-      size = 0;
-    }
-    if (size === 0) await appendFile(this.path, `${MANIFEST_COLUMNS.join(',')}\r\n`);
+  /**
+   * Repair a torn last row from a killed run, write the header when the file
+   * is absent or empty, and return the rows already recorded.
+   */
+  async open(): Promise<Record<string, string>[]> {
+    const text = await repairCsv(this.path);
+    if (text === '') await appendFile(this.path, `${MANIFEST_COLUMNS.join(',')}\r\n`);
+    return parseCsv(text);
   }
 
   async append(row: ManifestRow): Promise<void> {
     await appendFile(this.path, csvLine(row));
   }
+}
+
+/** Parse RFC 4180 CSV (CRLF records) into objects keyed by the header row. */
+export function parseCsv(text: string): Record<string, string>[] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i] as string;
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === '\r' && text[i + 1] === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; i++; }
+    else cell += ch;
+  }
+  const [header = [], ...body] = rows;
+  return body.map((r) => Object.fromEntries(header.map((h, i) => [h, r[i] ?? ''])));
 }

@@ -12,7 +12,6 @@
  */
 
 import { createHash } from 'node:crypto';
-import { access } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { sanitizeFilename } from '../safeFilename.js';
 import type { Attachment } from '../types.js';
@@ -46,13 +45,21 @@ export function splitName(name: string): { stem: string; ext: string } {
   return { stem: name.slice(0, dot), ext: name.slice(dot) };
 }
 
-/** Extension for an item attachment's `$value`, from the response Content-Type. */
-export function itemExtension(contentType: string | null | undefined): string {
+/**
+ * Extension for an item attachment's `$value`. Graph renders a message as
+ * MIME, an event as iCalendar and a contact as vCard, but does not promise a
+ * Content-Type, so the body is sniffed first, then the Content-Type, and an
+ * item attachment that matches neither is taken to be a message (`.eml`).
+ */
+export function itemExtension(head: Uint8Array, contentType: string | null | undefined): string {
+  const start = Buffer.from(head).toString('utf8').replace(/^\uFEFF/, '').trimStart().toUpperCase();
+  if (start.startsWith('BEGIN:VCARD')) return '.vcf';
+  if (start.startsWith('BEGIN:VCALENDAR')) return '.ics';
   const type = (contentType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
   if (type === 'message/rfc822') return '.eml';
   if (type === 'text/calendar') return '.ics';
   if (type === 'text/vcard' || type === 'text/x-vcard') return '.vcf';
-  return '.bin';
+  return '.eml';
 }
 
 const IMAGE_EXTENSIONS = new Set([
@@ -65,15 +72,6 @@ export function isImage(a: Attachment): boolean {
   return IMAGE_EXTENSIONS.has(splitName(a.name ?? '').ext.toLowerCase());
 }
 
-async function exists(p: string): Promise<boolean> {
-  try {
-    await access(p);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** Drop a trailing lone high surrogate left by slicing. */
 function cutStem(stem: string, max: number): string {
   let out = stem.slice(0, max);
@@ -84,17 +82,17 @@ function cutStem(stem: string, max: number): string {
 }
 
 /**
- * Hands out distinct, never-existing names inside one message directory.
- * Case-insensitive, because macOS and Windows treat `A.txt` and `a.txt` as
- * one file. A name that already exists on disk is never reused: the export
- * never overwrites.
+ * Proposes distinct names inside one message directory: `name`, `name (2)`,
+ * ... Case-insensitive, because macOS and Windows treat `A.txt` and `a.txt`
+ * as one file. Whether a candidate is free on disk is decided by the caller
+ * at placement time (no-clobber link/copy), never by a check-then-write.
  */
 export class NameAllocator {
   private readonly claimed = new Set<string>();
 
   constructor(private readonly dirAbs: string) {}
 
-  async allocate(name: string): Promise<string> {
+  *candidates(name: string): Generator<string> {
     const { stem, ext } = splitName(name);
     for (let n = 1; n < 10_000; n++) {
       const suffix = n === 1 ? '' : ` (${n})`;
@@ -102,14 +100,14 @@ export class NameAllocator {
       if (room < MIN_STEM) {
         throw new Error(`destination directory too long to fit a file name within ${MAX_PATH} characters`);
       }
-      const candidate = `${stem.length > room ? cutStem(stem, room) : stem}${suffix}${ext}`;
-      const full = this.contained(candidate);
-      const key = full.toLowerCase();
-      if (this.claimed.has(key) || (await exists(full))) continue;
-      this.claimed.add(key);
-      return full;
+      const full = this.contained(`${stem.length > room ? cutStem(stem, room) : stem}${suffix}${ext}`);
+      if (!this.claimed.has(full.toLowerCase())) yield full;
     }
     throw new Error(`no free file name for "${name}"`);
+  }
+
+  claim(full: string): void {
+    this.claimed.add(full.toLowerCase());
   }
 
   private contained(name: string): string {

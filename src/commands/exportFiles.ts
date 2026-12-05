@@ -1,0 +1,145 @@
+/**
+ * Local-filesystem primitives for `attachments export`: the abort type, the
+ * "any local fs error aborts the run" wrapper, torn-tail repair for the
+ * append-only files, no-clobber placement, content comparison for adopting a
+ * file a killed run already placed, and Mark-of-the-Web on Windows.
+ */
+
+import { constants, createReadStream } from 'node:fs';
+import { copyFile, link, readFile, stat, truncate, unlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { errorText } from './exportFolders.js';
+
+/** Thrown inside the engine to stop the run; the handler turns it into a summary + exit code. */
+export class AbortRun extends Error {
+  constructor(readonly reason: string, readonly exitCode: number) {
+    super(reason);
+  }
+}
+
+function code(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException | undefined)?.code;
+}
+
+/**
+ * Run a local filesystem step. Any failure (disk full, permission, a path
+ * that turned into a directory) would repeat for every later attachment, so
+ * it stops the run at once instead of being counted as an attachment failure.
+ */
+export async function local<T>(what: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (error instanceof AbortRun) throw error;
+    throw localAbort(what, error);
+  }
+}
+
+export function localAbort(what: string, error: unknown): AbortRun {
+  return new AbortRun(`local write failed (${what}): ${errorText(error)}`, 1);
+}
+
+async function readOrEmpty(path: string): Promise<Buffer> {
+  try {
+    return await readFile(path);
+  } catch (error) {
+    if (code(error) === 'ENOENT') return Buffer.alloc(0);
+    throw error;
+  }
+}
+
+/**
+ * A killed append can leave a last line with no terminator; the next append
+ * would land on that fragment. Cut the file back to its last complete line,
+ * so the fragment is dropped rather than misread as a record.
+ */
+export async function repairLines(path: string): Promise<void> {
+  const buf = await readOrEmpty(path);
+  if (buf.length === 0 || buf[buf.length - 1] === 0x0a) return;
+  await truncate(path, buf.lastIndexOf(0x0a) + 1);
+}
+
+/**
+ * Same for the CSV manifest, whose records end in CRLF and whose quoted cells
+ * may themselves contain CRLF: cut back to the last CRLF that lies outside
+ * quotes, so an unterminated quote cannot swallow later rows. Returns the
+ * (repaired) text.
+ */
+export async function repairCsv(path: string): Promise<string> {
+  const buf = await readOrEmpty(path);
+  let quoted = false;
+  let cut = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const b = buf[i];
+    if (b === 0x22) quoted = !quoted;
+    else if (b === 0x0a && !quoted && buf[i - 1] === 0x0d) cut = i + 1;
+  }
+  if (cut !== buf.length) await truncate(path, cut);
+  return buf.subarray(0, cut).toString('utf8');
+}
+
+/**
+ * Place `temp` at `dest` without ever replacing an existing file: a hard link
+ * fails with EEXIST if `dest` exists (rename would silently replace it). Where
+ * hard links are unsupported, an exclusive copy does the same job. Returns
+ * false when `dest` already exists; the temp file is left for the caller.
+ */
+export async function placeNoClobber(temp: string, dest: string): Promise<boolean> {
+  try {
+    await link(temp, dest);
+  } catch (error) {
+    if (code(error) === 'EEXIST') return false;
+    if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK', 'EINVAL'].includes(code(error) ?? '')) {
+      throw error;
+    }
+    try {
+      await copyFile(temp, dest, constants.COPYFILE_EXCL);
+    } catch (copyError) {
+      if (code(copyError) === 'EEXIST') return false;
+      throw copyError;
+    }
+  }
+  await unlink(temp);
+  return true;
+}
+
+export async function sha256File(path: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  return hash.digest('hex');
+}
+
+/** Is there a file at `path`, and is it byte-identical to what was just downloaded? */
+export async function compareExisting(
+  path: string,
+  fresh: { bytes: number; sha256: string },
+): Promise<'absent' | 'same' | 'different'> {
+  let size: number;
+  try {
+    const st = await stat(path);
+    if (!st.isFile()) return 'different';
+    size = st.size;
+  } catch (error) {
+    if (code(error) === 'ENOENT') return 'absent';
+    throw error;
+  }
+  if (size !== fresh.bytes) return 'different';
+  return (await sha256File(path)) === fresh.sha256 ? 'same' : 'different';
+}
+
+export const ZONE_IDENTIFIER = '[ZoneTransfer]\r\nZoneId=3\r\n';
+
+/**
+ * Mark-of-the-Web: on Windows, tag a saved file as downloaded from the
+ * Internet (zone 3) so SmartScreen / Office Protected View treat it as such.
+ * Best effort — non-NTFS volumes have no alternate data streams.
+ */
+export async function markOfTheWeb(path: string, platform: string = process.platform): Promise<boolean> {
+  if (platform !== 'win32') return false;
+  try {
+    await writeFile(`${path}:Zone.Identifier`, ZONE_IDENTIFIER);
+    return true;
+  } catch {
+    return false;
+  }
+}

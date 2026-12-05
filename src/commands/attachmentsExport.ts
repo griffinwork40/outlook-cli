@@ -14,9 +14,12 @@ import { emit, type CommandContext } from '../command.js';
 import { ExportAbortedError, UsageError } from '../errors.js';
 import { pageItems } from '../paginate.js';
 import { Manifest, MANIFEST_NAME } from './exportCsv.js';
-import { errorText, isAuthError, resolveSkipIds, walkFolders, type WalkResult } from './exportFolders.js';
-import { AbortRun, Exporter, newCounts, type ExportCounts } from './exportRun.js';
-import { ExportState } from './exportState.js';
+import { errorText, isAuthError, resolveSkipIds, SkipFolderError, walkFolders, type WalkResult } from './exportFolders.js';
+import { AbortRun, local } from './exportFiles.js';
+import { acquireLock } from './exportLock.js';
+import { Exporter, newCounts, type ExportCounts } from './exportRun.js';
+import { ExportState, STATE_DIR } from './exportState.js';
+import { renderSummary } from './exportSummary.js';
 
 export const EXPORT_USAGE =
   'outlook attachments export --out <dir> [--folder <name|id>] [--skip-folder <name|id>[,<name|id>...]] ' +
@@ -57,11 +60,23 @@ function skipList(ctx: CommandContext): string[] {
     .filter((v) => v !== '');
 }
 
+/** Resolve skips and walk. Throws AbortRun when the run must not start. */
 async function walk(ctx: CommandContext): Promise<WalkResult> {
-  const skip = await resolveSkipIds(ctx.client, skipList(ctx));
   const root = ctx.args.str('folder');
   if (ctx.args.has('folder') && root === undefined) throw new UsageError('--folder requires a folder name or id');
-  return walkFolders(ctx.client, { ...(root === undefined ? {} : { root }), skip });
+  let skip: Set<string>;
+  try {
+    skip = await resolveSkipIds(ctx.client, skipList(ctx));
+  } catch (error) {
+    if (error instanceof SkipFolderError) throw new AbortRun(error.message, 1);
+    throw error;
+  }
+  const walked = await walkFolders(ctx.client, { ...(root === undefined ? {} : { root }), skip });
+  if (walked.folders.length === 0 && walked.failed.length > 0) {
+    const f = walked.failed[0] as { path: string; error: string };
+    throw new AbortRun(`could not read any folder (${f.path}: ${f.error})`, 1);
+  }
+  return walked;
 }
 
 export async function exportHandler(ctx: CommandContext): Promise<void> {
@@ -84,23 +99,31 @@ export async function exportHandler(ctx: CommandContext): Promise<void> {
   try {
     walked = await walk(ctx);
   } catch (error) {
+    if (error instanceof AbortRun) return finish(ctx, outDir, counts, false, error);
     if (!isAuthError(error)) throw error;
-    return finish(ctx, outDir, counts, new AbortRun(`authentication failed: ${errorText(error)}`, 3));
+    return finish(ctx, outDir, counts, false, new AbortRun(`authentication failed: ${errorText(error)}`, 3));
   }
+  counts.foldersFailed.push(...walked.failed.map((f) => ({ path: f.path, error: f.error })));
+  for (const f of walked.failed) ctx.err(`export: could not read folder ${f.path}: ${f.error}`);
 
-  await mkdir(outDir, { recursive: true });
-  const manifest = new Manifest(join(outDir, MANIFEST_NAME));
-  await manifest.open();
-  const state = await ExportState.load(outDir);
-  const exporter = new Exporter(
-    ctx,
-    { outDir, includeInline: ctx.args.bool('include-inline'), maxConsecutiveFailures, filter, ...(maxMessages === undefined ? {} : { maxMessages }) },
-    manifest,
-    state,
-  );
-
+  let release: (() => Promise<void>) | undefined;
+  let exporter: Exporter | undefined;
   let aborted: AbortRun | undefined;
   try {
+    release = await local('lock', async () => {
+      await mkdir(join(outDir, STATE_DIR), { recursive: true });
+      return acquireLock(join(outDir, STATE_DIR));
+    });
+    const manifest = new Manifest(join(outDir, MANIFEST_NAME));
+    const rows = await local('manifest', () => manifest.open());
+    const state = await local('state', () => ExportState.load(outDir, rows));
+    exporter = new Exporter(
+      ctx,
+      { outDir, includeInline: ctx.args.bool('include-inline'), maxConsecutiveFailures, filter, ...(maxMessages === undefined ? {} : { maxMessages }) },
+      manifest,
+      state,
+      counts,
+    );
     for (const folder of walked.folders) {
       if (exporter.capped) break;
       await exporter.exportFolder(folder);
@@ -108,16 +131,18 @@ export async function exportHandler(ctx: CommandContext): Promise<void> {
   } catch (error) {
     if (!(error instanceof AbortRun)) throw error;
     aborted = error;
+  } finally {
+    await release?.();
   }
-  const c = exporter.counts;
-  c.foldersFailed.unshift(...walked.failed.map((f) => ({ path: f.path, error: f.error })));
-  return finish(ctx, outDir, c, aborted);
+  return finish(ctx, outDir, counts, exporter?.capped ?? false, aborted);
 }
 
-function finish(ctx: CommandContext, outDir: string, c: ExportCounts, aborted?: AbortRun): void {
+function finish(ctx: CommandContext, outDir: string, c: ExportCounts, capped: boolean, aborted?: AbortRun): void {
+  const complete = aborted === undefined && !capped && c.failed === 0 && c.foldersFailed.length === 0;
   const summary = {
     outDir,
     manifest: join(outDir, MANIFEST_NAME),
+    complete,
     folders: { walked: c.foldersWalked, failed: c.foldersFailed },
     messages: { seen: c.messagesSeen, alreadyDone: c.messagesAlreadyDone, processed: c.messagesProcessed },
     attachments: {
@@ -128,27 +153,11 @@ function finish(ctx: CommandContext, outDir: string, c: ExportCounts, aborted?: 
       failed: c.failed,
     },
     bytesSaved: c.bytesSaved,
+    capped,
     aborted: aborted === undefined ? null : { reason: aborted.reason },
   };
   emit(ctx, summary, () => renderSummary(summary, c));
   if (aborted !== undefined) throw new ExportAbortedError(aborted.reason, aborted.exitCode);
-}
-
-function renderSummary(s: { outDir: string; manifest: string; aborted: { reason: string } | null }, c: ExportCounts): string {
-  const lines = [
-    s.aborted ? `Export ABORTED: ${s.aborted.reason}` : 'Export complete.',
-    `  out dir:      ${s.outDir}`,
-    `  manifest:     ${s.manifest}`,
-    `  folders:      ${c.foldersWalked} walked, ${c.foldersFailed.length} failed`,
-    ...c.foldersFailed.map((f) => `    failed: ${f.path} — ${f.error}`),
-    `  messages:     ${c.messagesSeen} seen, ${c.messagesAlreadyDone} already done, ${c.messagesProcessed} processed`,
-    `  attachments:  ${c.saved} saved, ${c.alreadySaved} already saved, ${c.skippedInline} skipped-inline, ` +
-      `${c.skippedLink} skipped-link, ${c.failed} failed`,
-    `  bytes saved:  ${c.bytesSaved}`,
-  ];
-  if (!s.aborted && c.saved === 0 && c.failed === 0) lines.push('', 'Nothing new to save.');
-  if (s.aborted) lines.push('', 'Rerun the same command to resume where it stopped.');
-  return lines.join('\n');
 }
 
 /** Walk and count only; touches nothing on disk. */
@@ -156,6 +165,7 @@ async function dryRun(ctx: CommandContext, outDir: string, filter: string): Prom
   try {
     await dryRunPlan(ctx, outDir, filter);
   } catch (error) {
+    if (error instanceof AbortRun) throw new ExportAbortedError(error.reason, error.exitCode);
     if (!isAuthError(error)) throw error;
     throw new ExportAbortedError(`authentication failed: ${errorText(error)}`, 3);
   }

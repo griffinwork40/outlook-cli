@@ -6,16 +6,15 @@
  * of an item attachment) — unlike the collection GET, which base64-embeds
  * every attachment of the message. The body is piped to a temp file in the
  * destination directory while SHA-256 is computed, so a 150 MB attachment is
- * never held in memory, then renamed into place by the caller.
+ * never held in memory, then placed (no-clobber) by the caller.
+ *
+ * Temp files of a killed run are swept on the next run; the run lock
+ * (exportLock.ts) guarantees no other live run owns them.
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
-import { readdir, unlink } from 'node:fs/promises';
+import { open, readdir, unlink, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Readable, Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
-import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import type { GraphClient } from '../client.js';
 
 /** Whole-exchange timeout for one attachment: generous, since 150 MB is allowed. */
@@ -40,27 +39,64 @@ export function tempName(): string {
   return `.export-${randomBytes(6).toString('hex')}.part`;
 }
 
-/** Stream `res` to `dest` (created exclusively), returning bytes and hex SHA-256. */
-export async function streamToFile(res: Response, dest: string): Promise<{ bytes: number; sha256: string }> {
+/** The local side of a download failed (temp file create/write/close): the run must stop. */
+export class LocalWriteError extends Error {
+  constructor(readonly cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+  }
+}
+
+export interface StreamResult {
+  bytes: number;
+  sha256: string;
+  /** First bytes of the body, for sniffing an item attachment's format. */
+  head: Buffer;
+}
+
+const HEAD_BYTES = 64;
+
+/**
+ * Stream `res` to `dest` (created exclusively), returning bytes, hex SHA-256
+ * and the first bytes. A failure reading the body (network, Graph) is thrown
+ * as-is; a failure on the local side is thrown as LocalWriteError. Either
+ * way the temp file is removed.
+ */
+export async function streamToFile(res: Response, dest: string): Promise<StreamResult> {
   const hash = createHash('sha256');
   let bytes = 0;
-  const tap = new Transform({
-    transform(chunk: Buffer, _enc, cb) {
+  let head = Buffer.alloc(0);
+  let fh: FileHandle | undefined;
+  const reader = res.body?.getReader();
+  try {
+    fh = await localStep(() => open(dest, 'wx'));
+    for (;;) {
+      const { done, value } = reader ? await reader.read() : { done: true, value: undefined };
+      if (done) break;
+      const chunk = Buffer.from(value);
       hash.update(chunk);
       bytes += chunk.length;
-      cb(null, chunk);
-    },
-  });
-  const source = res.body
-    ? Readable.fromWeb(res.body as unknown as WebReadableStream<Uint8Array>)
-    : Readable.from([]);
-  try {
-    await pipeline(source, tap, createWriteStream(dest, { flags: 'wx' }));
+      if (head.length < HEAD_BYTES) head = Buffer.concat([head, chunk]).subarray(0, HEAD_BYTES);
+      const h = fh;
+      await localStep(() => h.write(chunk));
+    }
+    const h = fh;
+    fh = undefined;
+    await localStep(() => h.close());
   } catch (error) {
+    await reader?.cancel().catch(() => undefined);
+    await fh?.close().catch(() => undefined);
     await unlink(dest).catch(() => undefined);
     throw error;
   }
-  return { bytes, sha256: hash.digest('hex') };
+  return { bytes, sha256: hash.digest('hex'), head };
+}
+
+async function localStep<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    throw new LocalWriteError(error);
+  }
 }
 
 /** Remove temp files a killed run left in a message directory. */

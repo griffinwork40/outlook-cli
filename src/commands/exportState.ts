@@ -10,11 +10,19 @@
  *                            downloads its saved siblings again nor writes
  *                            duplicate manifest rows for them.
  *
- * Both are append-only; a torn last line from a killed run is ignored.
+ * Both are append-only. A torn last line from a killed run is cut off on
+ * load (repairLines) so the next append starts on a fresh line.
+ *
+ * Write order per attachment is manifest row first, then the state record.
+ * A run killed between the two leaves a `saved` row with no record; load()
+ * is given the manifest rows and adopts every `saved` row whose file still
+ * exists (and every skipped row), so the rerun neither downloads it again
+ * nor writes a second row.
  */
 
-import { appendFile, mkdir, readFile } from 'node:fs/promises';
+import { access, appendFile, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { repairLines } from './exportFiles.js';
 
 export const STATE_DIR = '.export-state';
 
@@ -47,19 +55,51 @@ export class ExportState {
     this.savedFile = join(dir, 'saved-attachments.jsonl');
   }
 
-  static async load(outDir: string): Promise<ExportState> {
+  private readonly paths = new Set<string>();
+
+  static async load(outDir: string, manifestRows: Record<string, string>[] = []): Promise<ExportState> {
     const state = new ExportState(join(outDir, STATE_DIR));
+    await mkdir(state.dir, { recursive: true });
+    await repairLines(state.doneFile);
+    await repairLines(state.savedFile);
     for (const id of await readLines(state.doneFile)) state.done.add(id.trim());
     for (const line of await readLines(state.savedFile)) {
       try {
         const rec = JSON.parse(line) as SavedRecord;
-        if (typeof rec.m === 'string' && typeof rec.a === 'string') state.saved.set(key(rec.m, rec.a), rec);
+        if (typeof rec.m === 'string' && typeof rec.a === 'string') state.remember(rec);
       } catch {
-        // Torn write from a killed run: that attachment simply is not recorded.
+        // Unreadable record: that attachment simply is not recorded.
       }
     }
-    await mkdir(state.dir, { recursive: true });
+    await state.reconcile(outDir, manifestRows);
     return state;
+  }
+
+  /** Adopt manifest rows whose state record was lost to a kill between the two appends. */
+  private async reconcile(outDir: string, rows: Record<string, string>[]): Promise<void> {
+    for (const r of rows) {
+      const m = r.message_id ?? '';
+      const a = r.attachment_id ?? '';
+      if (m === '' || a === '' || this.saved.has(key(m, a))) continue;
+      let rec: SavedRecord | undefined;
+      if (r.status === 'skipped-inline' || r.status === 'skipped-link') {
+        rec = { m, a, p: '', s: 0, h: '', st: r.status };
+      } else if (r.status === 'saved' && r.path) {
+        const ok = await access(join(outDir, r.path)).then(() => true, () => false);
+        if (ok) rec = { m, a, p: r.path, s: Number(r.size) || 0, h: r.sha256 ?? '' };
+      }
+      if (rec) await this.markSaved(rec);
+    }
+  }
+
+  private remember(rec: SavedRecord): void {
+    this.saved.set(key(rec.m, rec.a), rec);
+    if (rec.p) this.paths.add(rec.p.toLowerCase());
+  }
+
+  /** Is this relative path already the recorded file of some attachment? */
+  isRecordedPath(rel: string): boolean {
+    return this.paths.has(rel.toLowerCase());
   }
 
   isDone(messageId: string): boolean {
@@ -71,7 +111,7 @@ export class ExportState {
   }
 
   async markSaved(rec: SavedRecord): Promise<void> {
-    this.saved.set(key(rec.m, rec.a), rec);
+    this.remember(rec);
     await appendFile(this.savedFile, `${JSON.stringify(rec)}\n`);
   }
 

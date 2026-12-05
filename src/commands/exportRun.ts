@@ -5,14 +5,15 @@
  * decides, for each attachment, what happens and what gets recorded.
  */
 
-import { mkdir, rename, unlink } from 'node:fs/promises';
+import { mkdir, unlink } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import type { CommandContext } from '../command.js';
 import { pageItems } from '../paginate.js';
 import type { Attachment, Message } from '../types.js';
 import type { AttachmentKind, Manifest, ManifestRow } from './exportCsv.js';
 import { errorText, isAuthError, type FolderNode } from './exportFolders.js';
-import { openValue, removeLeftoverTemps, streamToFile, tempName } from './exportDownload.js';
+import { LocalWriteError, openValue, removeLeftoverTemps, streamToFile, tempName, type StreamResult } from './exportDownload.js';
+import { AbortRun, compareExisting, local, localAbort, markOfTheWeb, placeNoClobber } from './exportFiles.js';
 import { isImage, itemExtension, messageDirRel, messageKey, NameAllocator, safeBaseName } from './exportLayout.js';
 import type { ExportState } from './exportState.js';
 
@@ -22,6 +23,8 @@ export interface ExportOptions {
   maxMessages?: number;
   maxConsecutiveFailures: number;
   filter: string;
+  /** For Mark-of-the-Web; defaults to process.platform. */
+  platform?: string;
 }
 
 export interface ExportCounts {
@@ -38,12 +41,7 @@ export interface ExportCounts {
   bytesSaved: number;
 }
 
-/** Thrown inside the engine to stop the run; the handler turns it into a summary + exit code. */
-export class AbortRun extends Error {
-  constructor(readonly reason: string, readonly exitCode: number) {
-    super(reason);
-  }
-}
+export { AbortRun };
 
 export const MESSAGE_SELECT = 'id,subject,from,receivedDateTime,internetMessageId';
 export const ATTACHMENT_SELECT = 'id,name,contentType,size,isInline';
@@ -62,13 +60,13 @@ function odataType(a: Attachment): string {
 
 export class Exporter {
   private consecutiveFailures = 0;
-  readonly counts = newCounts();
 
   constructor(
     private readonly ctx: CommandContext,
     private readonly opts: ExportOptions,
     private readonly manifest: Manifest,
     private readonly state: ExportState,
+    readonly counts: ExportCounts = newCounts(),
   ) {}
 
   /** True once --max-messages is reached. */
@@ -98,6 +96,7 @@ export class Exporter {
       if (error instanceof AbortRun) throw error;
       if (isAuthError(error)) throw new AbortRun(`authentication failed: ${errorText(error)}`, 3);
       this.counts.foldersFailed.push({ path: folder.path, error: errorText(error) });
+      this.ctx.err(`export: could not read folder ${folder.path}: ${errorText(error)}`);
     }
   }
 
@@ -153,6 +152,7 @@ export class Exporter {
       };
       if (this.state.savedFor(message.id, a.id) !== undefined) {
         if (this.state.savedFor(message.id, a.id)?.st === undefined) c.alreadySaved += 1;
+        this.consecutiveFailures = 0;
         continue;
       }
       const type = odataType(a);
@@ -174,20 +174,21 @@ export class Exporter {
         continue;
       }
       const kind: AttachmentKind = type === 'itemAttachment' ? 'attached-item' : inlineImage ? 'inline-image' : 'file';
+      if (!prepared) {
+        await local('create message directory', () => mkdir(dirAbs, { recursive: true }));
+        await removeLeftoverTemps(dirAbs);
+        prepared = true;
+      }
       try {
-        if (!prepared) {
-          await mkdir(dirAbs, { recursive: true });
-          await removeLeftoverTemps(dirAbs);
-          prepared = true;
-        }
         await this.download(message.id, a, index, kind, row, dirAbs, allocator);
       } catch (error) {
+        if (error instanceof AbortRun) throw error;
         await this.fail({ ...row, kind }, error);
         allOk = false;
       }
     }
 
-    if (allOk) await this.state.markDone(message.id);
+    if (allOk) await local('done-messages.txt', () => this.state.markDone(message.id));
   }
 
   private async download(
@@ -203,45 +204,72 @@ export class Exporter {
     let name = safeBaseName(a.name, `attachment-${index + 1}`);
     // A hostile name shaped like our temp files would be swept on the next run.
     if (/^\.export-.*\.part$/i.test(name)) name = `_${name}`;
-    if (kind === 'attached-item') {
-      const ext = itemExtension(res.headers.get('content-type'));
-      if (!name.toLowerCase().endsWith(ext)) name = `${name}${ext}`;
-    }
     const temp = join(dirAbs, tempName());
-    let result: { bytes: number; sha256: string };
+    let result: StreamResult;
     try {
       result = await streamToFile(res, temp);
     } catch (error) {
       await res.body?.cancel().catch(() => undefined);
-      throw error;
+      if (error instanceof LocalWriteError) throw localAbort('temp file', error.cause);
+      throw error; // reading the body failed: a per-attachment failure
     }
-    let finalPath: string;
-    try {
-      finalPath = await allocator.allocate(name);
-      await rename(temp, finalPath);
-    } catch (error) {
-      await unlink(temp).catch(() => undefined);
-      throw error;
+    // An item's format is only known once its body has been seen.
+    if (kind === 'attached-item') {
+      const ext = itemExtension(result.head, res.headers.get('content-type'));
+      if (!name.toLowerCase().endsWith(ext)) name = `${name}${ext}`;
     }
-    const rel = relative(this.opts.outDir, finalPath);
-    await this.state.markSaved({ m: messageId, a: a.id, p: rel, s: result.bytes, h: result.sha256 });
-    await this.manifest.append({
-      ...row,
-      kind,
-      size: result.bytes,
-      sha256: result.sha256,
-      path: rel,
-      status: 'saved',
+    const finalPath = await local('place file', async () => {
+      try {
+        return await this.place(temp, name, allocator, result);
+      } catch (error) {
+        await unlink(temp).catch(() => undefined);
+        throw error;
+      }
     });
+    const rel = relative(this.opts.outDir, finalPath);
+    // Manifest row first, state record second: a kill between them is
+    // reconciled on the next load (ExportState adopts the saved row).
+    await local('manifest', () =>
+      this.manifest.append({ ...row, kind, size: result.bytes, sha256: result.sha256, path: rel, status: 'saved' }),
+    );
+    await local('saved-attachments.jsonl', () =>
+      this.state.markSaved({ m: messageId, a: a.id, p: rel, s: result.bytes, h: result.sha256 }),
+    );
+    await markOfTheWeb(finalPath, this.opts.platform);
     this.counts.saved += 1;
     this.counts.bytesSaved += result.bytes;
     this.consecutiveFailures = 0;
   }
 
+  /**
+   * Move the temp file to the first free name, never replacing anything. A
+   * candidate that already holds exactly these bytes and belongs to no
+   * recorded attachment was placed by a run killed before it could record
+   * it: adopt it instead of writing a ` (2)` duplicate.
+   */
+  private async place(temp: string, name: string, allocator: NameAllocator, fresh: StreamResult): Promise<string> {
+    for (const candidate of allocator.candidates(name)) {
+      if (this.state.isRecordedPath(relative(this.opts.outDir, candidate))) continue;
+      if (await placeNoClobber(temp, candidate)) {
+        allocator.claim(candidate);
+        return candidate;
+      }
+      if ((await compareExisting(candidate, fresh)) === 'same') {
+        await unlink(temp);
+        allocator.claim(candidate);
+        return candidate;
+      }
+    }
+    throw new Error(`no free file name for "${name}"`);
+  }
+
   private async skip(messageId: string, attachmentId: string, row: ManifestRow): Promise<void> {
     const st = row.status as 'skipped-inline' | 'skipped-link';
-    await this.manifest.append(row);
-    await this.state.markSaved({ m: messageId, a: attachmentId, p: '', s: 0, h: '', st });
+    await local('manifest', () => this.manifest.append(row));
+    await local('saved-attachments.jsonl', () =>
+      this.state.markSaved({ m: messageId, a: attachmentId, p: '', s: 0, h: '', st }),
+    );
+    this.consecutiveFailures = 0;
     if (st === 'skipped-inline') this.counts.skippedInline += 1;
     else this.counts.skippedLink += 1;
   }
@@ -249,8 +277,9 @@ export class Exporter {
   /** Record one failed attachment (or failed attachment listing); abort on auth or a failure streak. */
   private async fail(row: ManifestRow, error: unknown): Promise<void> {
     if (isAuthError(error)) throw new AbortRun(`authentication failed: ${errorText(error)}`, 3);
-    await this.manifest.append({ ...row, status: 'failed', error: errorText(error) });
+    await local('manifest', () => this.manifest.append({ ...row, status: 'failed', error: errorText(error) }));
     this.counts.failed += 1;
+    this.ctx.err(`export: failed attachment in message ${row.message_key ?? '?'}: ${errorText(error)}`);
     this.consecutiveFailures += 1;
     if (this.consecutiveFailures >= this.opts.maxConsecutiveFailures) {
       throw new AbortRun(

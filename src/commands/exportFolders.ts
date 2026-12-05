@@ -47,22 +47,31 @@ export function folderSegment(folder: string): string {
 
 const SELECT = { $select: 'id,displayName,childFolderCount' };
 
+/** A `--skip-folder` entry that does not resolve to a folder: the run must not start. */
+export class SkipFolderError extends Error {
+  constructor(readonly entry: string, readonly detail: string) {
+    super(`--skip-folder "${entry}" could not be resolved to a folder: ${detail}`);
+  }
+}
+
 /**
- * Resolve each `--skip-folder` entry to a folder id. Well-known names have to
- * be looked up (the walk only ever sees ids); an entry that cannot be resolved
- * is kept verbatim, so a raw id still matches.
+ * Resolve each `--skip-folder` entry (well-known name or id) to a folder id;
+ * the walk matches by id only. Every entry is looked up, so a typo or a
+ * failed lookup stops the run instead of silently exporting the folder.
  */
 export async function resolveSkipIds(client: GraphClient, entries: readonly string[]): Promise<Set<string>> {
   const ids = new Set<string>();
   for (const entry of entries) {
     ids.add(entry);
-    if (!isWellKnownFolder(entry)) continue;
+    let f: MailFolder | undefined;
     try {
-      const f = await client.get<MailFolder>(`/me/mailFolders/${folderSegment(entry)}`, { $select: 'id' });
-      if (f?.id) ids.add(f.id);
+      f = await client.get<MailFolder>(`/me/mailFolders/${folderSegment(entry)}`, { $select: 'id' });
     } catch (error) {
       if (isAuthError(error)) throw error;
+      throw new SkipFolderError(entry, errorText(error));
     }
+    if (!f?.id) throw new SkipFolderError(entry, 'no folder id in the response');
+    ids.add(f.id);
   }
   return ids;
 }

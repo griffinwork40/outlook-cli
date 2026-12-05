@@ -15,6 +15,8 @@
  *   `invoice.pdf `      two distinct attachments collapse onto one path.
  *   `<`, `>`, `|`,   -> outright illegal in a Win32 filename.
  *   `"`, `*`, `?`
+ *   U+202E etc.   -> bidi overrides that make `x\u202Efdp.exe` display as
+ *                       `xexe.pdf`; stripped.
  *
  * Applied unconditionally rather than behind a `process.platform` check: a
  * name that is dangerous on Windows is merely ugly on POSIX, and downloads
@@ -24,6 +26,13 @@
 /** Illegal on Win32, plus the ADS colon. Control chars 0x00-0x1f too. */
 // eslint-disable-next-line no-control-regex
 const ILLEGAL_CHARS_RE = /[<>:"|?*\u0000-\u001f]/g;
+
+/**
+ * Unicode bidi controls (embeddings/overrides, isolates, LRM/RLM). Removed,
+ * not replaced: `invoice\u202Efdp.exe` renders as `invoiceexe.pdf` in
+ * Explorer, disguising an executable as a document.
+ */
+const BIDI_CONTROLS_RE = /[\u202A-\u202E\u2066-\u2069\u200E\u200F]/g;
 
 /** DOS device names, with or without an extension (`CON`, `CON.txt`). */
 const RESERVED_NAMES = new Set([
@@ -48,7 +57,7 @@ function stem(name: string): string {
  * @param fallback used when sanitizing leaves nothing usable
  */
 export function sanitizeFilename(name: string, fallback: string): string {
-  let out = name.replace(ILLEGAL_CHARS_RE, '_');
+  let out = name.replace(BIDI_CONTROLS_RE, '').replace(ILLEGAL_CHARS_RE, '_');
 
   // Win32 strips these silently, which would let `a.pdf` and `a.pdf.` collide.
   out = out.replace(/[. ]+$/, '');

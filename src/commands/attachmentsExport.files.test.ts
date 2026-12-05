@@ -49,7 +49,7 @@ describe('attachments export — downloads', () => {
     ['text/calendar; charset=utf-8', 'Meeting', 'Meeting.ics'],
     ['text/vcard', 'Bob', 'Bob.vcf'],
     ['text/x-vcard', 'Alice', 'Alice.vcf'],
-    ['application/x-unknown', 'Thing', 'Thing.bin'],
+    ['application/x-unknown', 'Thing', 'Thing.eml'],
   ])('item attachment with Content-Type %s is saved as %s', async (valueType, name, file) => {
     const { rows, dir } = await run(box([{ id: 'i1', name, type: 'item', valueType, body: 'MIME' }]));
     expect(await readFile(join(dir, file), 'utf8')).toBe('MIME');
