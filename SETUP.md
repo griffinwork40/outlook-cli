@@ -123,7 +123,8 @@ Optional variables (see `.env.example`):
 | `GRAPH_CLIENT_ID` | *(required)* | Application (client) ID from Step 3 |
 | `GRAPH_TENANT_ID` | `common` | `common` supports personal **and** work accounts |
 | `GRAPH_CLIENT_SECRET` | *(unset)* | Only for confidential-client mode; leave blank |
-| `GRAPH_TOKEN_CACHE` | `~/.afk/state/outlook/token.json` | Token cache location |
+| `OUTLOOK_ACCOUNT` | `default` | Account to use when `--account` is not given (README "Multiple accounts") |
+| `GRAPH_TOKEN_CACHE` | `~/.afk/state/outlook/token.json` | Explicit token cache file; cannot be combined with `--account` / `OUTLOOK_ACCOUNT` |
 | `OUTLOOK_SIGNATURE_FILE` | *(unset)* | Plain-text signature appended to outgoing mail (see README "Signatures") |
 | `OUTLOOK_SIGNATURE_HTML_FILE` | *(unset)* | HTML signature used for `--html` bodies |
 

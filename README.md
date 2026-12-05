@@ -190,6 +190,38 @@ reach.
 | `outlook auth status` | Signed-in identity and token expiry (token never printed) |
 | `outlook auth refresh` | Force a token refresh |
 | `outlook auth logout` | Delete the cached token |
+| `outlook auth list` | Every account with a token cache, who it is signed in as, and which is active |
+
+#### Multiple accounts
+
+Each account has its own token cache, so you can sign in to a work and a
+personal mailbox side by side and pick one per command with `--account`:
+
+```bash
+outlook auth login                     # the "default" account (existing installs)
+outlook auth login --account work      # a second mailbox
+outlook auth list
+# * default  me@outlook.com  full
+#   work     me@contoso.com  full
+
+outlook list --account work            # read the work inbox
+export OUTLOOK_ACCOUNT=work            # or make it this shell's default
+```
+
+Selection order: `--account`, then `OUTLOOK_ACCOUNT`, then `GRAPH_TOKEN_CACHE`,
+then `default`. The `default` account is `~/.afk/state/outlook/token.json`, so a
+single-account install keeps working with no migration; every other name is
+stored at `~/.afk/state/outlook/accounts/<name>.json`. Names are 1-64
+characters of letters, digits, `.`, `_`, `@` or `-` (an email address works),
+case-insensitive. Every `auth` subcommand acts on the selected account and,
+when one was chosen, names it in its output (`--json` always includes
+`accountName`).
+
+Naming an account while `GRAPH_TOKEN_CACHE` is also set is refused (exit 2):
+both choose the cache file, and silently letting `--account` win would let a
+process pinned to a narrow token (see "Restricted agent mode") step into a
+full-grant one. All accounts share one Azure app registration; with
+`GRAPH_TENANT_ID=common` it signs in both personal and work/school accounts.
 
 A plain `outlook auth login` requests `offline_access`, `User.Read`,
 `Mail.ReadWrite`, `Mail.Send`, `MailboxSettings.ReadWrite`, `Contacts.Read`,
@@ -416,6 +448,7 @@ Drafts are the safest way to send: compose, inspect, then send as a separate act
 ### Global flags
 | Flag | Effect |
 |---|---|
+| `--account <name>` | Use this named account's token cache (see "Multiple accounts") |
 | `--json` | Machine-readable output on every command |
 | `--dry-run` | Render the request, send nothing (mutating commands) |
 | `--help` / `-h` | Usage for the command |

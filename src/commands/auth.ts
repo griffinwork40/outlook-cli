@@ -1,7 +1,9 @@
 /**
  * `outlook auth <subcommand>` — local credential lifecycle: login, status,
- * logout, refresh. Every other command in this CLI depends on this one:
- * without `outlook auth login` there is no cached token for `ctx.auth`
+ * logout, refresh, list. Each acts on the account selected by --account /
+ * OUTLOOK_ACCOUNT (accounts.ts); `list` shows them all.
+ *
+ * Every other command in this CLI depends on this one: without `outlook auth login` there is no cached token for `ctx.auth`
  * (auth.ts) to hand out, so nothing else can call Graph.
  *
  * Subcommand is positional 0 (`status` is the default when absent, since
@@ -30,11 +32,14 @@ import { UsageError } from '../errors.js';
 import { parseScopeList } from '../scopes.js';
 import { FILE_MODE_IS_ENFORCED } from '../tokenStore.js';
 import type { DeviceCodeResponse, GrantMode, TokenSet } from '../types.js';
+import { listHandler } from './authList.js';
 
-const SUBCOMMANDS = ['login', 'status', 'logout', 'refresh'] as const;
+const SUBCOMMANDS = ['login', 'status', 'logout', 'refresh', 'list'] as const;
 
 /** Non-secret facts we're willing to show the user, shared by all four subcommands. */
 interface AuthFacts {
+  /** Selected account name; null for a GRAPH_TOKEN_CACHE file. Absent when unknown. */
+  accountName?: string | null;
   signedIn: boolean;
   expired?: boolean;
   account?: string;
@@ -44,8 +49,12 @@ interface AuthFacts {
   grantScopes?: string[];
 }
 
-function renderFacts(facts: AuthFacts): string {
-  const lines = [`Signed in: ${facts.signedIn ? 'yes' : 'no'}`];
+function renderFacts(facts: AuthFacts, showAccountName = true): string {
+  const lines: string[] = [];
+  if (showAccountName && facts.accountName !== undefined) {
+    lines.push(`Account name: ${facts.accountName ?? '(GRAPH_TOKEN_CACHE file)'}`);
+  }
+  lines.push(`Signed in: ${facts.signedIn ? 'yes' : 'no'}`);
   if (facts.expired !== undefined) lines.push(`Expired: ${facts.expired ? 'yes' : 'no'}`);
   if (facts.account) lines.push(`Account: ${facts.account}`);
   if (facts.expiresAt !== undefined) lines.push(`Expires: ${new Date(facts.expiresAt).toISOString()}`);
@@ -107,24 +116,47 @@ async function loginHandler(ctx: CommandContext): Promise<void> {
     );
   }
 
-  const facts = factsFromTokenSet(tokens);
-  emit(ctx, facts, () => `Signed in.\n${renderFacts(facts)}`);
+  const facts = withAccountName(ctx, factsFromTokenSet(tokens));
+  emit(ctx, facts, () => `Signed in.\n${renderFacts(facts, nameInText(ctx))}`);
+}
+
+/**
+ * Text output names the account only when one was actually chosen (flag, env,
+ * or GRAPH_TOKEN_CACHE). The implicit default keeps the exact pre-multi-account
+ * text, so existing single-account users and scripts see no change. JSON
+ * always carries `accountName`; an added field breaks no parser.
+ */
+function nameInText(ctx: CommandContext): boolean {
+  return ctx.account !== undefined && ctx.account.source !== 'default';
+}
+
+/** Prefix the selected account's name, when cli.ts told us which one it is. */
+function withAccountName<T extends object>(ctx: CommandContext, facts: T): T & { accountName?: string | null } {
+  if (ctx.account === undefined) return facts;
+  return { accountName: ctx.account.name ?? null, ...facts };
 }
 
 async function statusHandler(ctx: CommandContext): Promise<void> {
-  const status = await ctx.auth.status();
-  emit(ctx, status, () => renderFacts(status));
+  const status = withAccountName(ctx, await ctx.auth.status());
+  emit(ctx, status, () => renderFacts(status, nameInText(ctx)));
 }
 
 async function logoutHandler(ctx: CommandContext): Promise<void> {
   await ctx.auth.logout();
-  emit(ctx, { signedIn: false }, () => 'Signed out.');
+  const facts = withAccountName(ctx, { signedIn: false });
+  const which =
+    ctx.account?.source === 'cache-override'
+      ? ' (GRAPH_TOKEN_CACHE file)'
+      : nameInText(ctx) && facts.accountName
+        ? ` of account '${facts.accountName}'`
+        : '';
+  emit(ctx, facts, () => `Signed out${which}.`);
 }
 
 async function refreshHandler(ctx: CommandContext): Promise<void> {
   const tokens = await ctx.auth.refresh();
-  const facts = factsFromTokenSet(tokens);
-  emit(ctx, facts, () => `Token refreshed.\n${renderFacts(facts)}`);
+  const facts = withAccountName(ctx, factsFromTokenSet(tokens));
+  emit(ctx, facts, () => `Token refreshed.\n${renderFacts(facts, nameInText(ctx))}`);
 }
 
 /** `--scopes a,b,c`, normalized; undefined when the flag is absent. */
@@ -155,6 +187,8 @@ async function authHandler(ctx: CommandContext): Promise<void> {
       return logoutHandler(ctx);
     case 'refresh':
       return refreshHandler(ctx);
+    case 'list':
+      return listHandler(ctx);
     default:
       throw new UsageError(
         `Unknown "outlook auth" subcommand: "${subcommand}". Valid subcommands: ${SUBCOMMANDS.join(', ')}.`,
@@ -164,10 +198,15 @@ async function authHandler(ctx: CommandContext): Promise<void> {
 
 export const authCommand: CommandSpec = {
   name: 'auth',
-  summary: 'Manage local sign-in: login, status, logout, refresh',
+  summary: 'Manage local sign-in: login, status, logout, refresh, list',
   usage:
-    'outlook auth [login|status|logout|refresh] [--readonly | --scopes <list>] [--json]\n' +
+    'outlook auth [login|status|logout|refresh|list] [--account <name>] [--readonly | --scopes <list>] [--json]\n' +
     '\n' +
+    '  --account   Act on this named account (default: OUTLOOK_ACCOUNT, else\n' +
+    '              "default"). Each account has its own token cache, so\n' +
+    '              `outlook auth login --account work` adds a second mailbox.\n' +
+    '  list        Show every account with a cache, who it is signed in as,\n' +
+    '              and which one is active (*). Local only, no network.\n' +
     '  --readonly  On login: request Mail.Read instead of Mail.ReadWrite and\n' +
     '              drop Mail.Send, so the stored token cannot send, delete, or\n' +
     '              modify mail. Recommended for unattended/agent use.\n' +

@@ -7,6 +7,7 @@
  * the default path.
  */
 
+import type { ResolvedAccount } from './accounts.js';
 import type { ParsedArgs } from './args.js';
 import type { Authenticator } from './auth.js';
 import type { GraphClient } from './client.js';
@@ -30,6 +31,12 @@ export interface CommandContext {
   command?: string;
   client: GraphClient;
   auth: Authenticator;
+  /**
+   * The account (token cache) this invocation is bound to, set by cli.ts from
+   * --account / OUTLOOK_ACCOUNT / GRAPH_TOKEN_CACHE. Absent in tests that do
+   * not care which account is active.
+   */
+  account?: ResolvedAccount;
   out: (line: string) => void;
   err: (line: string) => void;
   /**
