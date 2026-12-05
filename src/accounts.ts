@@ -127,7 +127,7 @@ export function resolveAccount(
     if (cacheOverride !== undefined) {
       const via = named.source === 'flag' ? '--account' : ACCOUNT_ENV;
       throw new UsageError(
-        `${via} (${named.name}) cannot be combined with ${TOKEN_CACHE_ENV} (${cacheOverride}): ` +
+        `${via} (${named.name}) cannot be combined with ${TOKEN_CACHE_ENV}: ` +
           `both choose the token cache. Unset ${TOKEN_CACHE_ENV} to use named accounts, ` +
           `or drop ${via} to keep using that file.`,
       );

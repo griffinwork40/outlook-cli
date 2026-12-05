@@ -144,7 +144,12 @@ async function statusHandler(ctx: CommandContext): Promise<void> {
 async function logoutHandler(ctx: CommandContext): Promise<void> {
   await ctx.auth.logout();
   const facts = withAccountName(ctx, { signedIn: false });
-  const which = nameInText(ctx) && facts.accountName ? ` of account '${facts.accountName}'` : '';
+  const which =
+    ctx.account?.source === 'cache-override'
+      ? ' (GRAPH_TOKEN_CACHE file)'
+      : nameInText(ctx) && facts.accountName
+        ? ` of account '${facts.accountName}'`
+        : '';
   emit(ctx, facts, () => `Signed out${which}.`);
 }
 

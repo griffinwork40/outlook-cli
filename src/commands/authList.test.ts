@@ -193,6 +193,13 @@ describe('account name on other auth subcommands', () => {
     expect(JSON.parse(text(out))).toEqual({ accountName: 'default', signedIn: false });
   });
 
+  it('cache-override logout prints GRAPH_TOKEN_CACHE file text', async () => {
+    const account = resolveAccount(undefined, { ...env, GRAPH_TOKEN_CACHE: '/x/agent.json' });
+    const { ctx, out } = makeCtx(['logout'], env, { account });
+    await authCommand.handler(ctx);
+    expect(text(out)).toBe('Signed out (GRAPH_TOKEN_CACHE file).');
+  });
+
   it('an explicit --account default is named in text', async () => {
     const { ctx, out } = makeCtx(['logout'], env, { account: resolveAccount('default', env) });
     await authCommand.handler(ctx);

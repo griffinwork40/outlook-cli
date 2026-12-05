@@ -72,6 +72,12 @@ describe('resolveAccount refusals', () => {
     ).toThrow(/OUTLOOK_ACCOUNT \(work\) cannot be combined/);
   });
 
+  it('error message does not contain the cache path', () => {
+    expect(() =>
+      resolveAccount('personal', { ...ENV, GRAPH_TOKEN_CACHE: '/x/agent.json' }),
+    ).toThrow(expect.objectContaining({ message: expect.not.stringContaining('/x/agent.json') }));
+  });
+
   it('a bare --account with no value is a usage error', () => {
     expect(() => resolveAccount(true, ENV)).toThrow(UsageError);
     expect(() => resolveAccount('  ', ENV)).toThrow(/requires a name/);
