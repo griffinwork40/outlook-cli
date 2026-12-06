@@ -150,6 +150,8 @@ These are **delegated** permissions: the CLI can only ever do what *you* can do,
 and only while your token is valid. `outlook auth login --readonly` requests a
 smaller mail-only set (`offline_access`, `User.Read`, `Mail.Read`,
 `MailboxSettings.Read`) and none of the calendar or file scopes.
+`outlook attachments export` (bulk attachment export) only reads, so a
+`--readonly` sign-in is enough for it.
 
 ### Admin consent for Files.Read.All and Sites.Read.All
 

@@ -243,9 +243,156 @@ registration on work/school tenants; `Calendars.Read` does not. See
 | `outlook folders list` | Mail folders with unread/total counts |
 | `outlook attachments list <messageId>` | Attachments on a message |
 | `outlook attachments download <messageId> <attachmentId> --out <path> [--force]` | Save an attachment |
+| `outlook attachments export --out <dir> [--folder <name\|id>] [--skip-folder <a,b>] [--since <date>] [--before <date>] [--include-inline] [--max-messages N] [--max-consecutive-failures N]` | Export every attachment in the mailbox, resumably (see below) |
 
 Folder arguments accept the well-known names — `inbox`, `drafts`, `sentitems`,
 `deleteditems`, `archive`, `junkemail`, and others — or a raw folder id.
+
+### Bulk attachment export
+
+```bash
+outlook attachments export --out D:\mail-attachments --skip-folder junkemail,deleteditems
+```
+
+One process walks every mail folder recursively (or only `--folder <name|id>`
+and its descendants), pages through messages with `hasAttachments eq true`
+(narrowed by `--since`/`--before`, ISO dates, `ge`/`lt` on `receivedDateTime`),
+lists each message's attachment **metadata only** and streams each file from
+`/attachments/{id}/$value` straight to disk with a SHA-256, never holding a
+whole file in memory. Every Graph call is a GET, so it runs unchanged under an
+`OUTLOOK_POLICY` of `{"allowCommands": []}` and with a `--readonly` sign-in.
+
+- **Layout:** `<out>/<YYYY>/<YYYY-MM-DD>_L<key>/<name>`, where the date is the
+  message's `receivedDateTime` in UTC (`<out>/undated/L<key>/` when missing)
+  and `<key>` is the first 10 hex of sha256(message id). Names go through the
+  same sanitizer as `download` (path traversal, `CON`/`NUL`, `:` and other
+  Windows hazards; Unicode bidi controls such as U+202E are stripped so
+  `invoice\u202Efdp.exe` cannot display as `invoiceexe.pdf`). Same-name attachments get ` (2)`, ` (3)` suffixes. Full
+  paths are kept at or under 240 characters, and each file name at or under 255
+  bytes of UTF-8 (the macOS/Linux limit; long CJK or emoji names), by shortening
+  the name on a character boundary and keeping the extension; the original
+  name is always in the manifest.
+- **Kinds:** file attachments are saved; attached emails/events/contacts
+  (`attached-item`) are saved as `.vcf` / `.ics` when the body starts with
+  `BEGIN:VCARD` / `BEGIN:VCALENDAR`, else by the download's Content-Type, else
+  `.eml`; cloud links (`link`) are recorded, never
+  fetched; inline images (`inline-image`, e.g. signature logos) are skipped
+  unless `--include-inline`. Inline non-images are saved.
+- **Never overwrites** and has no `--force` (or `--all`): each file is written
+  to a temp name in its directory and placed with a hard link (or, where links
+  are unsupported, a same-directory rename after an existence check, under the
+  run lock — never a copy, so no partial file ever appears at a final name),
+  which fails rather than replace an existing file; an existing name gets the
+  next free suffix. Before placing, the chosen final name is recorded in
+  `.export-state/placements.jsonl`; the next run resolves any pending record
+  first, adopting the file if it holds the bytes that run downloaded (by the
+  recorded SHA-256, not by downloading again). An unrecorded byte-identical
+  file that no attachment owns is still adopted instead of duplicated.
+- **Mark-of-the-Web:** on Windows every saved file gets a `:Zone.Identifier`
+  stream (`ZoneId=3`, Internet), so SmartScreen and Office Protected View
+  treat it as downloaded. The tag is written on the temp file before it is
+  placed (the hard link shares the stream, a rename carries it), so a file is
+  never visible at its final name untagged, even after a kill. Best effort:
+  silently skipped on volumes without alternate data streams (FAT32/exFAT,
+  many network shares); a failure to tag never fails the attachment.
+- **Run lock:** `<out>/.export-state/run.lock` holds pid, hostname, start
+  time and a per-run token; its modification time is a heartbeat the holder
+  refreshes every 60 s. A second run against the same `--out` while the first
+  is alive aborts at once (exit 1, "another attachments export is already
+  running") and touches nothing. A lock with no heartbeat for 10 minutes is
+  stale and taken over automatically whatever its pid or host (so a reused pid
+  or a vanished host cannot block restarts forever); a same-host lock whose
+  pid is dead is taken over at once; an unreadable lock (antivirus) is only
+  taken over once stale. A lock whose status cannot be read at all (stat
+  fails with EACCES, EIO, ...) stops the run at once (exit 1, reason
+  `local write failed (lock): cannot read the run lock's status (<code>)`
+  with the lock path), since its age is unknown. Takeover is atomic (the stale lock is moved aside and
+  checked before it is discarded), so at most one starter proceeds. Release
+  removes the lock only if it still carries this run's token. A run that finds
+  its lock removed or taken over stops (exit 1, reason "the run lock was taken
+  over ..." / "was removed") instead of writing beside the new owner. A run
+  suspended for over 10 minutes (laptop sleep) can lose its lock this way;
+  rerun to resume.
+- **One mailbox per `--out`:** after taking the lock each run reads the
+  Inbox id (`GET /me/mailFolders/inbox?$select=id`). The first run records it
+  with the account label in `<out>/.export-state/mailbox.json` (a state
+  directory from before this record adopts the current mailbox); a later run
+  whose Inbox id differs aborts before touching the manifest or downloading
+  (exit 1, reason naming the recorded and current account and inbox id). A
+  failed lookup aborts too (exit 3 on authentication, otherwise exit 1, "could
+  not identify the mailbox"). `--dry-run` neither checks nor writes it.
+- **Manifest:** `<out>/attachments-live.csv`, append-only, RFC 4180, header
+  once. Columns: `folder,message_id,message_key,internet_message_id,received,from,subject,attachment_id,name,kind,content_type,size,sha256,path,status,error`.
+  `status` is `saved`, `skipped-inline`, `skipped-link` or `failed`; `path` is
+  relative to `<out>`; `size` is bytes written for saved rows, else Graph's
+  reported size. A retried attachment gets a new row, so one attachment can
+  appear as `failed` and later `saved`. **Formula neutralization:** subjects,
+  senders and names are attacker-controlled and the file is meant for Excel,
+  so any cell starting with `=`, `+`, `-`, `@`, tab or CR is prefixed with a
+  single quote `'`. Strip it if you need the raw value.
+- **Resume:** rerun the same command. State lives in `<out>/.export-state/`:
+  messages whose attachments all ended `saved` or skipped are skipped with no
+  attachment calls; a message with a failed attachment is retried, but its
+  already-saved attachments are not downloaded again. Temp files left by a
+  killed run are removed. Each attachment is recorded manifest row first, state
+  record second; a `saved` row whose state record was lost to a kill is adopted
+  on the next run (if its file exists), and a torn last line in the manifest or
+  either state file is cut off before appending (the manifest is read as a
+  stream, never whole, and accepts LF or
+  CRLF record ends, and its repair also waits out an Excel lock). A rerun therefore converges
+  to one file and one `saved` row per attachment. A rerun over a finished
+  mailbox saves nothing and says "Nothing new to save." — printed only when
+  the run is `complete`.
+- **Failures:** one attachment failing to download (network, Graph 403/404/429
+  after retries, a body cut off mid-stream) is recorded (`failed` + error) and
+  the run continues; a folder that cannot be listed is reported. Aborts (summary
+  printed, `aborted.reason` set): authentication failure (exit 3); any local
+  filesystem error — manifest, state, directory, temp file, placement, disk
+  full — at once (exit 1, reason `local write failed (...)`);
+  `--max-consecutive-failures` (default 25) failures in a row (exit 1; any
+  saved/skipped/already-saved attachment resets the streak; only failures new
+  to this run count: an attachment that already has a `failed` row from an
+  earlier run, or an attachment listing that fails for a message an earlier
+  run already attempted, is still recorded and counted in `failed` but does
+  not extend the streak, so the same failing attachments cannot abort every
+  rerun at the same place); no folder readable
+  at all (exit 1, `could not read any folder`); a `--skip-folder` entry that
+  does not resolve (exit 1, before anything is exported); the run lock held,
+  or lost mid-run (exit 1). `--skip-folder` or `--folder` with no value
+  (including `--skip-folder=` or an empty variable) is a usage error (exit 2). If the manifest is locked by Excel (EBUSY / sharing violation) the
+  run waits up to 10 minutes for it to be closed, then aborts. A file name the
+  filesystem still rejects as too long (ENAMETOOLONG) fails only that
+  attachment (`failed` row), not the run.
+- **Exit codes:** 0 = finished (check `complete`), 1 = aborted, 2 = usage, 3 =
+  authentication. A finished run with failed attachments, unreadable folders or
+  a `--max-messages` cap still exits 0 but with `complete: false`.
+- **Output:** on stderr, a progress line every 50 messages, one line per failed
+  attachment (`export: failed attachment in message <key>: <error>`, no subject
+  or file name) and one per unreadable folder. The summary on stdout (`--json`
+  for machine use): `complete` (true only if nothing failed anywhere, not
+  aborted and not capped), `capped`, folders walked/failed, messages seen/already
+  done/processed, attachments saved/already saved/skipped/failed, bytes saved,
+  `aborted`. An incomplete run prints `Incomplete: N attachment(s) failed, M
+  folder(s) could not be read`.
+- `--dry-run` walks the folders and prints how many messages with attachments
+  each holds; it writes nothing, not even `--out`. Its summary carries
+  `aborted` (null, or `{reason}` when it aborts — the summary is still printed
+  before the non-zero exit). `--max-messages N` caps messages processed in one
+  run, for test slices; messages an earlier run already attempted (they have a
+  manifest row, e.g. a failed attachment) do not count toward N, so reruns
+  always reach new messages.
+- **Not visited:** Graph's `hasAttachments` is `false` for a message whose only
+  attachments are inline, so such messages (typically just signature images)
+  are never listed. `--include-inline` only affects inline images on messages
+  that also carry a regular attachment. Hidden folders are not walked (the
+  folder listing does not pass `includeHiddenFolders`).
+- **Residual risks:** a dead run's lock (reused pid, other host) blocks
+  restarts for up to 10 minutes after its last heartbeat; Mark-of-the-Web is
+  skipped silently on non-NTFS targets; the file a placement record names is
+  adopted only if it still holds the recorded bytes — one replaced in between
+  is left alone and the attachment is saved again under a ` (2)` name;
+  a `failed` row stays in the manifest after a later `saved` row for the same
+  attachment.
 
 ### Sending
 | Command | Purpose |
@@ -316,7 +463,7 @@ Drafts are the safest way to send: compose, inspect, then send as a separate act
 
 Pagination flags are **not** global — each command declares its own flags and
 rejects anything else (see "Unknown flags fail closed" above). `--all` is
-accepted by `list`, `search`, `folders`, `draft`, and `attachments`; `--limit N`
+accepted by `list`, `search`, `folders`, `draft`, and `attachments download`; `--limit N`
 by `list`, `search`, and `draft`. The authoritative list is `COMMAND_FLAGS` in
 [`src/flagSpec.ts`](./src/flagSpec.ts), and `outlook <command> --help` prints it.
 

@@ -537,6 +537,15 @@ fs.writeFileSync(attachment.name, buf);
 ```
 `itemAttachment` and `referenceAttachment` have **no `contentBytes`** — don't attempt base64-decoding on those types; branch on `@odata.type` first.
 
+### 7.5 Bulk export (`outlook attachments export`)
+`attachments list`/`download` use the collection GET above, which embeds every attachment's base64 `contentBytes`. The bulk exporter avoids that:
+- Messages: `GET /me/mailFolders/{id}/messages?$filter=hasAttachments eq true[ and receivedDateTime ge {since}][ and receivedDateTime lt {before}]&$select=id,subject,from,receivedDateTime,internetMessageId&$top=100` — no `$orderby` (InefficientFilter, see §3). `hasAttachments` ignores inline attachments (message property table above), so inline-only messages are not visited.
+- Metadata: `GET /me/messages/{id}/attachments?$select=id,name,contentType,size,isInline`. `contentBytes` is not requested; if it is returned anyway it is ignored.
+- Bytes: `GET /me/messages/{id}/attachments/{attachmentId}/$value`, streamed to disk. For an `itemAttachment` this returns the item's MIME (`message/rfc822`), iCalendar or vCard rendering, saved as `.vcf`/`.ics` when the body starts with `BEGIN:VCARD`/`BEGIN:VCALENDAR`, else by response Content-Type, else `.eml` (the docs do not promise a Content-Type for item `$value`). `referenceAttachment` is never fetched.
+- Folders: walked recursively through `/childFolders`, without `includeHiddenFolders`, so hidden folders are not visited. Every `--skip-folder` entry is resolved with `GET /me/mailFolders/{name|id}`; one that does not resolve aborts the run.
+- Local side: an exclusive run lock (`<out>/.export-state/run.lock`, pid/hostname/start time/token; mtime heartbeat every 60 s; a lock with no heartbeat for 10 min — or a same-host lock whose pid is dead — is taken over atomically via rename-aside-and-verify; release is token-checked; a run that loses its lock aborts with exit 1), placement intents in `<out>/.export-state/placements.jsonl` resolved at the next start by the recorded SHA-256, no-clobber placement (hard link, else existence check + same-directory rename under the lock; never a copy), `:Zone.Identifier` (`ZoneId=3`) on Windows written on the temp file before placement, bidi controls stripped from names. Local filesystem errors abort (exit 1); Graph/network errors on one attachment are per-attachment failures. The `--json` summary carries `complete` (nothing failed, not aborted, not capped); exit 0 finished, 1 aborted, 2 usage, 3 auth.
+Not verified against a live tenant: that `$select` on the attachments collection suppresses `contentBytes`, and the exact Content-Type `$value` returns for event/contact item attachments.
+
 ---
 
 ## 8. Immutable IDs — operational landmine for a CLI that stores IDs

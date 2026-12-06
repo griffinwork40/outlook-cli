@@ -44,6 +44,7 @@ import { renderAttachments } from '../output.js';
 import { collectItems } from '../paginate.js';
 import { sanitizeFilename } from '../safeFilename.js';
 import type { Attachment } from '../types.js';
+import { EXPORT_USAGE, exportHandler } from './attachmentsExport.js';
 
 /**
  * Metadata view of an attachment, with `contentBytes` removed.
@@ -247,15 +248,17 @@ async function downloadHandler(ctx: CommandContext): Promise<void> {
 async function attachmentsHandler(ctx: CommandContext): Promise<void> {
   const sub = ctx.args.positionals[0];
   if (sub === 'download') return downloadHandler(ctx);
+  if (sub === 'export') return exportHandler(ctx);
   if (sub === 'list') return listHandler(ctx, 1);
   return listHandler(ctx, 0); // no keyword: sub, if present, IS the messageId
 }
 
 export const attachmentsCommand: CommandSpec = {
   name: 'attachments',
-  summary: 'List or download the attachments on a message',
+  summary: 'List or download a message\'s attachments, or export them all',
   usage:
-    'outlook attachments [list|download] <messageId> [attachmentId] [--all] [--out dir] [--force] [--dry-run] [--json]',
+    'outlook attachments [list|download] <messageId> [attachmentId] [--all] [--out dir] [--force] [--dry-run] [--json]\n' +
+    `${EXPORT_USAGE}`,
   mutating: true,
   handler: attachmentsHandler,
 };

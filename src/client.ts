@@ -169,7 +169,7 @@ export class GraphClient {
       // header there. Graph does not redirect its API responses; treat one as
       // hostile rather than following it.
       redirect: 'error',
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(spec.timeoutMs ?? REQUEST_TIMEOUT_MS),
     };
     if (spec.body !== undefined) {
       init.body = JSON.stringify(spec.body);

@@ -201,3 +201,19 @@ export function parseGraphError(
 
   return new GraphError({ status, code, message, requestId, retryAfter });
 }
+
+/**
+ * `attachments export` stopped before finishing (auth failure, or too many
+ * attachment failures in a row). The summary has already been printed and the
+ * manifest flushed; the exit code tells an unattended caller which: 3 means
+ * re-authenticate, 1 means investigate. Rerunning resumes where it stopped.
+ */
+export class ExportAbortedError extends OutlookCliError {
+  readonly reason: string;
+
+  constructor(reason: string, exitCode = 1) {
+    super(`attachments export aborted: ${reason}`, exitCode);
+    this.name = 'ExportAbortedError';
+    this.reason = reason;
+  }
+}
