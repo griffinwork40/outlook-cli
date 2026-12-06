@@ -34,7 +34,10 @@ const ILLEGAL_CHARS_RE = /[<>:"|?*\u0000-\u001f]/g;
  */
 const BIDI_CONTROLS_RE = /[\u202A-\u202E\u2066-\u2069\u200E\u200F]/g;
 
-/** DOS device names, with or without an extension (`CON`, `CON.txt`). */
+/**
+ * DOS device names, with or without an extension (`CON`, `CON.txt`). Win32
+ * also treats the superscript-digit ports and the console aliases as devices.
+ */
 const RESERVED_NAMES = new Set([
   'con',
   'prn',
@@ -42,6 +45,9 @@ const RESERVED_NAMES = new Set([
   'nul',
   ...Array.from({ length: 9 }, (_, i) => `com${i + 1}`),
   ...Array.from({ length: 9 }, (_, i) => `lpt${i + 1}`),
+  ...['\u00b9', '\u00b2', '\u00b3'].flatMap((d) => [`com${d}`, `lpt${d}`]),
+  'conin$',
+  'conout$',
 ]);
 
 /** Win32 MAX_PATH leaves little room; keep a component well under it. */
@@ -52,9 +58,12 @@ function stem(name: string): string {
   return dot === -1 ? name : name.slice(0, dot);
 }
 
-/** True when the part before the first dot is a DOS device name (`AUX`, `aux.pdf`, `Com1.tar.gz`). */
+/**
+ * True when the part before the first dot, less trailing spaces and dots (which
+ * Win32 strips), is a DOS device name (`AUX`, `aux.pdf`, `AUX .pdf`, `Com1.tar.gz`).
+ */
 export function isReservedName(name: string): boolean {
-  return RESERVED_NAMES.has(stem(name).toLowerCase());
+  return RESERVED_NAMES.has(stem(name).replace(/[. ]+$/, '').toLowerCase());
 }
 
 /**
@@ -85,9 +94,16 @@ export function sanitizeFilename(name: string, fallback: string): string {
   // Re-check: truncation can re-expose a trailing dot or space.
   out = out.replace(/[. ]+$/, '');
   if (out === '') return fallback;
-  // ...and the trim can expose a device name: `AUX` + 200 spaces + `x` -> `AUX`.
-  // Truncation keeps the head, so this only happens when the trim ate
-  // everything after the device name: the result is at most 4 units and
-  // the prefix stays far inside the cap.
-  return isReservedName(out) ? `_${out}` : out;
+  // ...and truncation or the trim can expose a device name: `AUX` + 200 spaces
+  // + `x` -> `AUX`, and `AUX` + 200 spaces + `x.pdf` -> `AUX` + 173 spaces +
+  // `.pdf`, which is already the full 180 units. Cut one unit before the
+  // extension so the prefix keeps the cap; a `_`-led stem is never reserved.
+  if (!isReservedName(out)) return out;
+  if (out.length >= MAX_COMPONENT_LENGTH) {
+    const lastDot = out.lastIndexOf('.');
+    const ext = lastDot > 0 ? out.slice(lastDot) : '';
+    const head = out.slice(0, MAX_COMPONENT_LENGTH - 1 - ext.length).replace(/[\uD800-\uDBFF]$/, '');
+    out = head + ext;
+  }
+  return `_${out}`.replace(/[. ]+$/, '');
 }

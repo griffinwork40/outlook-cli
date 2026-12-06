@@ -4,7 +4,7 @@
  * aborts before the manifest, the state or any download is touched.
  */
 
-import { mkdir, readdir, readFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ResolvedAccount } from '../accounts.js';
@@ -84,6 +84,26 @@ describe('attachments export — mailbox binding', () => {
     expect(run.summary.aborted.reason).toMatch(reason);
     expect(await readdir(join(out, '.export-state'))).toEqual([]);
     expect(await readdir(out)).toEqual(['.export-state']);
+    expect(run.t.calls.some((c) => c.path.includes('/messages'))).toBe(false);
+  });
+
+  it.each([['empty', ''], ['whitespace-only', ' \n\t\n']])('a torn (%s) record is adopted like a missing one', async (_, body) => {
+    const out = await tempOut();
+    await mkdir(join(out, '.export-state'), { recursive: true });
+    await writeFile(record(out), body);
+    const run = await runJson(out, mailbox('INBOX-A'));
+    expect(run.error).toBeUndefined();
+    expect(run.summary.complete).toBe(true);
+    expect(JSON.parse(await readFile(record(out), 'utf8'))).toEqual({ inboxId: 'INBOX-A', account: 'default' });
+  });
+
+  it.each([['{}'], ['garbage{']])('a record with content but no inboxId (%s) still aborts', async (body) => {
+    const out = await tempOut();
+    await mkdir(join(out, '.export-state'), { recursive: true });
+    await writeFile(record(out), body);
+    const run = await runJson(out, mailbox('INBOX-A'));
+    expect(run.error?.exitCode).toBe(1);
+    expect(run.summary.aborted.reason).toMatch(/unreadable mailbox record/);
     expect(run.t.calls.some((c) => c.path.includes('/messages'))).toBe(false);
   });
 });

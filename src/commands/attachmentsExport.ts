@@ -8,7 +8,7 @@
  * but writes nothing, not even the --out directory.
  */
 
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { emit, type CommandContext } from '../command.js';
 import { ExportAbortedError, UsageError } from '../errors.js';
@@ -97,10 +97,18 @@ async function bindMailbox(ctx: CommandContext, stateDir: string): Promise<void>
   const raw = await local(MAILBOX_RECORD, () =>
     readFile(path, 'utf8').catch((e: NodeJS.ErrnoException) => (e.code === 'ENOENT' ? undefined : Promise.reject(e))),
   );
-  if (raw === undefined) {
+  // An empty record is a write torn by a crash before the data reached disk:
+  // treat it as missing rather than blocking every later run.
+  if (raw === undefined || raw.trim() === '') {
     const record: MailboxRecord = { inboxId, account };
     await local(MAILBOX_RECORD, async () => {
-      await writeFile(`${path}.tmp`, `${JSON.stringify(record)}\n`);
+      const handle = await open(`${path}.tmp`, 'w');
+      try {
+        await handle.writeFile(`${JSON.stringify(record)}\n`);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
       await rename(`${path}.tmp`, path);
     });
     return;

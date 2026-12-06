@@ -59,7 +59,8 @@ describe('reserved device names after shortening', () => {
     const dir = `/${'d'.repeat(200)}`;
     const [first, second] = firstTwo(new NameAllocator(dir), safeBaseName(pdf, 'f'));
     expect(basename(first as string)).toBe('_AUX.pdf');
-    expect(basename(second as string)).toBe('AUX (2).pdf'); // stem `AUX (2)` is not a device name
+    // The sanitizer now prefixes `AUX` + 173 spaces + `.pdf` (reserved: trailing spaces ignored).
+    expect(basename(second as string)).toBe('_AUX (2).pdf');
     expect(basename(firstTwo(new NameAllocator(dir), bare)[0] as string)).toBe('_AUX');
   });
 
@@ -71,5 +72,36 @@ describe('reserved device names after shortening', () => {
     const [first, second] = firstTwo(new NameAllocator(dir), safe);
     expect(first).toBe(join(dir, `${'r'.repeat(MAX_PATH - dir.length - 1 - 4)}.pdf`));
     expect(second).toBe(join(dir, `${'r'.repeat(MAX_PATH - dir.length - 1 - 8)} (2).pdf`));
+  });
+
+  it('Win32 aliases: trailing spaces/dots before the first dot, superscript ports, console names', () => {
+    const wide = ['AUX .pdf', `AUX${PAD}x.pdf`, 'con .tar.gz', 'nul. .txt', 'COM\u00b9.txt', 'LPT\u00b3', 'CONIN$', 'conout$.log'];
+    for (const n of ['AUX .pdf', 'con .tar.gz', 'nul. .txt', 'COM\u00b9.txt', 'LPT\u00b3', 'CONIN$', 'conout$.log']) {
+      expect(isReservedName(n)).toBe(true);
+    }
+    expect(isReservedName(`AUX${' '.repeat(173)}.pdf`)).toBe(true);
+    expect(sanitizeFilename('AUX .pdf', 'f')).toBe('_AUX .pdf');
+    expect(sanitizeFilename('CONIN$', 'f')).toBe('_CONIN$');
+    for (const raw of wide) {
+      const out = sanitizeFilename(raw, 'f');
+      expect(isReservedName(out)).toBe(false);
+      expect(out.length).toBeLessThanOrEqual(180);
+      for (const dir of ['/x', `/${'d'.repeat(200)}`]) {
+        const alloc = new NameAllocator(dir);
+        for (const [name, capped] of [[raw, false], [out, true]] as const) {
+          const [first, second] = firstTwo(alloc, name);
+          expectSafe(first as string, dir, capped);
+          expectSafe(second as string, dir, false);
+        }
+      }
+    }
+    expect(sanitizeFilename(`AUX${PAD}x.pdf`, 'f')).toBe(`_AUX${' '.repeat(172)}.pdf`);
+  });
+
+  it('non-reserved controls are unchanged', () => {
+    for (const n of ['COM10', 'auxiliary.pdf', 'con1.txt']) {
+      expect(isReservedName(n)).toBe(false);
+      expect(sanitizeFilename(n, 'f')).toBe(n);
+    }
   });
 });
