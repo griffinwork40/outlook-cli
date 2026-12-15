@@ -127,4 +127,56 @@ describe('eventBody', () => {
   it('errors are UsageError, so the CLI exits 2 rather than pretending to a server', () => {
     expect(() => eventBody(ctx(['--subject', 'x', '--start', 'garbage']))).toThrow(UsageError);
   });
+
+  // The ordering check uses Date.UTC on the wall-clock string, not new Date(),
+  // so it is machine-zone-independent.
+  it('the ordering check does not depend on the machine\'s time zone (a start inside a daylight-saving gap of the local zone)', () => {
+    // 02:30–03:15 UTC falls inside the EST→EDT gap on US machines; using
+    // new Date('<zone-less>') would fail there. wallClockMs uses Date.UTC.
+    expect(() =>
+      eventBody(ctx(['--start', '2026-03-08T02:30:00', '--end', '2026-03-08T03:15:00', '--timezone', 'UTC'])),
+    ).not.toThrow();
+  });
+
+  it('zone-less timed: end before start is refused regardless of machine zone', () => {
+    expect(() =>
+      eventBody(ctx(['--start', '2026-03-08T03:10:00', '--end', '2026-03-08T02:30:00', '--timezone', 'UTC'])),
+    ).toThrow(/after --start/);
+  });
+
+  it('zone-less timed: equal start and end is refused', () => {
+    expect(() =>
+      eventBody(ctx(['--start', '2026-03-08T02:30:00', '--end', '2026-03-08T02:30:00', '--timezone', 'UTC'])),
+    ).toThrow(/after --start/);
+  });
+
+  it('offset timed: same-zone pair after UTC conversion is accepted', () => {
+    // parseTimed converts offset values to UTC local; both become UTC wall-clock.
+    expect(() =>
+      eventBody(ctx(['--start', '2026-03-07T21:30:00-05:00', '--end', '2026-03-07T22:15:00-05:00'])),
+    ).not.toThrow();
+  });
+
+  it('mixed-zone timed: UTC start + named-zone end is accepted even though wall-clocks differ (CLI does not convert between zones; Graph validates)', () => {
+    // --start 2026-12-15T23:00:00Z → { dateTime: "2026-12-15T23:00:00", timeZone: "UTC" }
+    // --end 2026-12-15T19:00:00 --timezone "Eastern Standard Time"
+    //   → { dateTime: "2026-12-15T19:00:00", timeZone: "Eastern Standard Time" }
+    // 19:00 EST is 00:00 UTC next day — a valid one-hour event. Zones differ so
+    // the local check is skipped; Graph validates.
+    expect(() =>
+      eventBody(ctx(['--start', '2026-12-15T23:00:00Z', '--end', '2026-12-15T19:00:00', '--timezone', 'Eastern Standard Time'])),
+    ).not.toThrow();
+    const body = eventBody(ctx(['--start', '2026-12-15T23:00:00Z', '--end', '2026-12-15T19:00:00', '--timezone', 'Eastern Standard Time']));
+    expect(body.start).toEqual({ dateTime: '2026-12-15T23:00:00', timeZone: 'UTC' });
+    expect(body.end).toEqual({ dateTime: '2026-12-15T19:00:00', timeZone: 'Eastern Standard Time' });
+  });
+
+  it('mixed-zone timed: named-zone start + UTC end that is truly before start is not refused locally (CLI does not convert between zones; Graph validates)', () => {
+    // --start 2026-12-15T19:00:00 --timezone "Eastern Standard Time" → 19:00 EST
+    // --end 2026-12-15T23:00:00Z → 23:00 UTC = 18:00 EST — genuinely end before start.
+    // But zones differ so the local check is skipped; Graph will reject it.
+    expect(() =>
+      eventBody(ctx(['--start', '2026-12-15T19:00:00', '--end', '2026-12-15T23:00:00Z', '--timezone', 'Eastern Standard Time'])),
+    ).not.toThrow();
+  });
 });

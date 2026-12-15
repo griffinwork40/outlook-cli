@@ -127,5 +127,20 @@ export async function readEventsHandler(ctx: CommandContext, base: string, id?: 
     limit: readLimit(ctx),
     all: true,
   });
-  emit(ctx, events, () => renderEventList(events, zone, 'No events in the window.'));
+  // Sort locally after collection. The request asks Graph for start/dateTime
+  // ascending, but the output's ordering promise must not depend on Graph
+  // honouring it — a local sort guarantees the order the caller sees. Comparing
+  // start.dateTime strings is chronologically sound because every event in one
+  // calendarView response is expressed in the zone the request asked for (the
+  // Prefer header), so the strings share the same zone offset. Events with no
+  // start sort last.
+  const sorted = [...events].sort((a, b) => {
+    const sa = a.start?.dateTime;
+    const sb = b.start?.dateTime;
+    if (sa === undefined && sb === undefined) return 0;
+    if (sa === undefined) return 1;
+    if (sb === undefined) return -1;
+    return sa < sb ? -1 : sa > sb ? 1 : 0;
+  });
+  emit(ctx, sorted, () => renderEventList(sorted, zone, 'No events in the window.'));
 }

@@ -216,6 +216,54 @@ describe('calendar writes', () => {
   });
 });
 
+describe('calendar list sort', () => {
+  const SKIP2 = `${BASE}/me/calendar/calendarView?$skiptoken=p2`;
+
+  it('sorts events by start ascending, with no-start last, across two out-of-order pages', async () => {
+    // Page 1 returns B (10:00) and C (12:00); page 2 returns A (08:00) and NoStart.
+    // After local sort the order must be A, B, C, NoStart.
+    const base = makeCtx(
+      ['list', '--start', '2026-12-15T00:00:00Z', '--end', '2026-12-16T00:00:00Z'],
+      {},
+      { command: 'calendar' },
+    );
+    stubFetch(base, (url) => {
+      const page = url.includes('$skiptoken=p2')
+        ? { value: [
+            { id: 'a', subject: 'SortAlpha', start: { dateTime: '2026-12-15T08:00:00', timeZone: 'UTC' }, end: { dateTime: '2026-12-15T09:00:00', timeZone: 'UTC' }, isAllDay: false },
+            { id: 'ns', subject: 'SortNone' },
+          ] }
+        : { value: [
+            { id: 'b', subject: 'SortBeta', start: { dateTime: '2026-12-15T10:00:00', timeZone: 'UTC' }, end: { dateTime: '2026-12-15T11:00:00', timeZone: 'UTC' }, isAllDay: false },
+            { id: 'c', subject: 'SortGamma', start: { dateTime: '2026-12-15T12:00:00', timeZone: 'UTC' }, end: { dateTime: '2026-12-15T13:00:00', timeZone: 'UTC' }, isAllDay: false },
+          ], '@odata.nextLink': SKIP2 };
+      return new Response(JSON.stringify(page), { status: 200 });
+    });
+    await calendarHandler(base.ctx);
+    const out = text(base.out);
+    const posA = out.indexOf('SortAlpha');
+    const posB = out.indexOf('SortBeta');
+    const posC = out.indexOf('SortGamma');
+    const posNS = out.indexOf('SortNone');
+    expect(posA).toBeGreaterThanOrEqual(0);
+    expect(posA).toBeLessThan(posB);
+    expect(posB).toBeLessThan(posC);
+    expect(posNS).toBeGreaterThan(posC);
+  });
+
+  it('--json output is also sorted', async () => {
+    const { text: out } = await run(
+      ['list', '--start', '2026-12-15T00:00:00Z', '--end', '2026-12-16T00:00:00Z', '--json'],
+      [{ value: [
+        { id: 'z', subject: 'Z', start: { dateTime: '2026-12-15T14:00:00', timeZone: 'UTC' }, end: { dateTime: '2026-12-15T15:00:00', timeZone: 'UTC' }, isAllDay: false },
+        { id: 'a', subject: 'A', start: { dateTime: '2026-12-15T08:00:00', timeZone: 'UTC' }, end: { dateTime: '2026-12-15T09:00:00', timeZone: 'UTC' }, isAllDay: false },
+      ] }],
+    );
+    const arr = JSON.parse(out) as { id: string }[];
+    expect(arr.map((e) => e.id)).toEqual(['a', 'z']);
+  });
+});
+
 describe('calendar respond', () => {
   it('accept sends an EXPLICIT sendResponse: true — Graph defaults an omitted one to true', async () => {
     const { calls } = await run(['respond', 'evt-1', '--accept']);

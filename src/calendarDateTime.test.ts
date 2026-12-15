@@ -15,6 +15,7 @@ import {
   parseTimed,
   parseWindow,
   timezoneFlag,
+  wallClockMs,
 } from './calendarDateTime.js';
 
 describe('timezoneFlag', () => {
@@ -53,6 +54,11 @@ describe('timezoneFlag', () => {
     expect(() => timezoneFlag(`UTC${String.fromCharCode(10)}`)).toThrow(UsageError);
     // A tab is legitimate inside a quoted IANA region ("Etc/GMT+12\tVancouver").
     expect(() => timezoneFlag(`UTC${'x'.repeat(120)}`)).toThrow(UsageError);
+  });
+
+  it('rejects zone names containing parentheses (not part of any real zone)', () => {
+    expect(() => timezoneFlag('UTC(x)')).toThrow(UsageError);
+    expect(() => timezoneFlag('Etc/GMT(+1)')).toThrow(UsageError);
   });
 
   it('undefined passes through (whether a zone is REQUIRED is the caller\'s call)', () => {
@@ -168,6 +174,32 @@ describe('parseWindow', () => {
   it('one side supplied without the other still resolves (the other defaults)', () => {
     const w = parseWindow('2026-01-15T09:00:00Z', undefined);
     expect(w.endDateTime).toMatch(/Z$/);
+  });
+});
+
+describe('wallClockMs', () => {
+
+  it('parses T-separator with seconds', () => {
+    expect(wallClockMs('2026-03-08T02:30:00')).toBe(Date.UTC(2026, 2, 8, 2, 30, 0));
+  });
+
+  it('parses space separator without seconds', () => {
+    expect(wallClockMs('2026-03-08 02:30')).toBe(Date.UTC(2026, 2, 8, 2, 30, 0));
+  });
+
+  it('parses T-separator without seconds', () => {
+    expect(wallClockMs('2026-03-08T02:30')).toBe(Date.UTC(2026, 2, 8, 2, 30, 0));
+  });
+
+  it('handles fractional seconds', () => {
+    expect(wallClockMs('2026-03-08T02:30:00.500')).toBe(Date.UTC(2026, 2, 8, 2, 30, 0, 500));
+  });
+
+  it('returns undefined for an unparseable shape (offset-bearing string)', () => {
+    expect(wallClockMs('2026-03-08T02:30:00Z')).toBeUndefined();
+    expect(wallClockMs('2026-03-08T02:30:00+05:00')).toBeUndefined();
+    expect(wallClockMs('not-a-date')).toBeUndefined();
+    expect(wallClockMs('2026-03-08')).toBeUndefined();
   });
 });
 

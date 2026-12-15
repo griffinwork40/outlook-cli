@@ -22,7 +22,7 @@ import type { RequestSpec } from './types.js';
 export interface PolicyVerdict {
   policyPath: string;
   allowed: boolean;
-  /** Which clause refused: policy-file, allowCommands, request-path, move.allowedDestinations, move, move.denySenders, calendar.*, calendar. */
+  /** Which clause refused: policy-file, allowCommands, request-path, move.allowedDestinations, move, move.denySenders, calendar.* (from evaluateCalendarClause), or calendar (an unrecognised write from the calendar command, or a calendar-resource path reached from another command). */
   rule?: string;
   reason?: string;
   /** Deny-list status for a move into a protected destination. */
@@ -156,6 +156,26 @@ export async function evaluatePolicy(input: PolicyInput): Promise<PolicyVerdict 
 
   const pathProblem = unsafePathReason(input.spec.url);
   if (pathProblem !== undefined) return refuse('request-path', pathProblem);
+
+  // Fail closed: a mutating request whose path targets a calendar resource but
+  // did NOT come from the `calendar` command is refused. No current command
+  // does this; this guard ensures a future command cannot slip through.
+  // Reads (GET/HEAD) are never passed to evaluatePolicy, but we check the
+  // method here defensively so the rule stays correct if that ever changes.
+  if (input.command !== 'calendar' && !['GET', 'HEAD'].includes(input.spec.method.toUpperCase())) {
+    const rp = rawPath(input.spec.url);
+    // Match whole path segments: /calendar, /calendars, /calendarView,
+    // /calendarGroups, or /events under /me or /users/{id}.
+    const calendarSegment = /\/(?:calendar|calendars|calendarView|calendarGroups|events)(?:\/|$)/i;
+    // rawPath strips the host but keeps the full path including /v1.0 prefix.
+    const calendarRoot = /\/(?:me|users\/[^/]+)\//i;
+    if (calendarRoot.test(rp) && calendarSegment.test(rp)) {
+      return refuse(
+        'calendar',
+        `calendar resource targeted by '${input.command}' command, not 'calendar'`,
+      );
+    }
+  }
 
   // The calendar clause runs for every mutating request from the `calendar`
   // command, after allowCommands and request-path. Unknown shapes refuse.

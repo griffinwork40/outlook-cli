@@ -46,7 +46,7 @@ const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_TZ_LEN = 100;
 
 /** One token of a zone name: "UTC", "New_York", "Standard", "UTC-02", "GMT+3". */
-const TZ_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._+()/-]*$/;
+const TZ_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._+/-]*$/;
 
 function validTimezone(raw: string): string {
   // CR and LF are refused BEFORE the trim: a newline inside a header value is
@@ -64,7 +64,7 @@ function validTimezone(raw: string): string {
   const shaped =
     tz.length > 0 &&
     tz.length <= MAX_TZ_LEN &&
-    /^[A-Za-z][A-Za-z0-9 ._+()/-]*$/.test(tz) &&
+    /^[A-Za-z][A-Za-z0-9 ._+/-]*$/.test(tz) &&
     tz.split(' ').every((part) => TZ_TOKEN_RE.test(part) && part.length >= 2) &&
     // No doubled separators anywhere ("a//b", "UTC//x"): not a name in either
     // naming scheme, and the kind of thing a mangled value turns into.
@@ -194,6 +194,32 @@ export function parseWindow(
     throw new UsageError('--end must be after --start.');
   }
   return { startDateTime, endDateTime };
+}
+
+/**
+ * Parse a zone-less local datetime string into a wall-clock millisecond number
+ * for SAME-ZONE ordering only. Accepts `YYYY-MM-DD[T ]HH:MM[:SS[.fraction]]`.
+ * Returns undefined for any shape that does not match — the caller must skip
+ * the comparison and let Graph validate instead.
+ *
+ * Uses Date.UTC so the result is the same on every machine regardless of the
+ * local time zone: we are comparing wall-clock positions, not instants.
+ */
+export function wallClockMs(dt: string): number | undefined {
+  // Covers: 2026-03-08T02:30:00, 2026-03-08T02:30, 2026-03-08 02:30:00.5
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?$/.exec(dt);
+  if (m === null) return undefined;
+  const [, yr, mo, dy, hr, mn, sc, fr] = m;
+  const frac = fr !== undefined ? parseFloat(`0${fr}`) * 1000 : 0;
+  return Date.UTC(
+    parseInt(yr as string, 10),
+    parseInt(mo as string, 10) - 1,
+    parseInt(dy as string, 10),
+    parseInt(hr as string, 10),
+    parseInt(mn as string, 10),
+    sc !== undefined ? parseInt(sc, 10) : 0,
+    Math.round(frac),
+  );
 }
 
 /** Next calendar day after `date` (YYYY-MM-DD), computed on the civil date. */

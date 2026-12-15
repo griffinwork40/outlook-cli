@@ -363,9 +363,10 @@ The fix matches how this invocation selected its account, so the re-login
 widens the grant the command actually reads: a bare `--add-scopes <scope>` for
 the default account, `--add-scopes <scope> --account <name>` for a named
 account (`--account` or `OUTLOOK_ACCOUNT`), and, when `GRAPH_TOKEN_CACHE`
-chose the cache, a re-login that keeps the same environment set
-(`GRAPH_TOKEN_CACHE="<path>" outlook auth login --add-scopes <scope>` — naming
-an account next to it would itself be a usage error).
+chose the cache, a message that names the env var and says to run the login
+command in a shell where `GRAPH_TOKEN_CACHE` is still set to the same file
+(naming an account next to it would itself be a usage error; the path is not
+repeated because you already have it in the shell).
 
 The check is a local courtesy, not a boundary: when no scope list is cached
 (a token written before `--scopes` existed records none) it does nothing, and

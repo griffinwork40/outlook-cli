@@ -82,19 +82,20 @@ function grantedScopes(
  *
  *   - 'default' (or no account info at all): bare `--add-scopes <scope>`;
  *   - 'flag' / 'env' (a named account): `--add-scopes <scope> --account <name>`;
- *   - 'cache-override' (GRAPH_TOKEN_CACHE): the env var must stay set, so the
- *     fix re-runs the login with the same environment rather than naming an
- *     account — resolveAccount refuses --account next to GRAPH_TOKEN_CACHE, so
- *     suggesting `--account` here would print a command that is a usage error.
+ *   - 'cache-override' (GRAPH_TOKEN_CACHE): the message names the env var and
+ *     says the command must be run with that variable still set. No assignment,
+ *     no path (it may be a privileged location; the user already has it in the
+ *     shell), no --account (resolveAccount refuses that combination).
  */
 function addScopesFix(ctx: CommandContext, scope: string): string {
   const account = ctx.account;
   if (account === undefined || account.source === 'default') return scope;
   if (account.source === 'cache-override') {
-    return (
-      `${scope}, keeping GRAPH_TOKEN_CACHE set:  ` +
-      `GRAPH_TOKEN_CACHE="${account.path}" outlook auth login --add-scopes ${scope}`
-    );
+    // The token this session reads was selected by GRAPH_TOKEN_CACHE. A bare
+    // `auth login --add-scopes` would widen the DEFAULT cache instead. Run the
+    // command below in a shell where GRAPH_TOKEN_CACHE is still set to the same
+    // file — do not name an account; that combination is a usage error.
+    return `${scope}\nThis sign-in was selected by the GRAPH_TOKEN_CACHE environment variable: run that command in a shell where it is still set to the same file.`;
   }
   if (account.name === undefined) return scope;
   return `${scope} --account ${account.name}`;

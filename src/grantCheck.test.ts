@@ -106,10 +106,11 @@ describe('assertGrantIncludes — the throw', () => {
     );
   });
 
-  it('for a GRAPH_TOKEN_CACHE session, names the env var and file — never a bare --account', async () => {
+  it('for a GRAPH_TOKEN_CACHE session, the message names the env var, gives the login command exactly once, and omits the cache path and --account', async () => {
     // A bare `auth login --add-scopes …` would widen the DEFAULT cache, not the
     // file this session reads; and `--account` next to GRAPH_TOKEN_CACHE is a
-    // usage error (resolveAccount refuses the combination).
+    // usage error (resolveAccount refuses the combination). The path is NOT
+    // printed: it may be a privileged location; the user knows it already.
     const ctx = ctxWith(
       { signedIn: true, expired: false, grantScopes: ['User.Read'] },
       { name: undefined, path: '/tmp/agent-token.json', source: 'cache-override' },
@@ -120,9 +121,20 @@ describe('assertGrantIncludes — the throw', () => {
     );
     expect(error).toBeInstanceOf(MissingScopeError);
     const message = (error as Error).message;
-    expect(message).toContain('GRAPH_TOKEN_CACHE="/tmp/agent-token.json"');
+    // Must mention GRAPH_TOKEN_CACHE (so the user knows what to keep set)
+    expect(message).toContain('GRAPH_TOKEN_CACHE');
+    // Must NOT contain an assignment to GRAPH_TOKEN_CACHE
+    expect(message).not.toContain('GRAPH_TOKEN_CACHE=');
+    // Must give the re-login command exactly once
     expect(message).toContain('outlook auth login --add-scopes Tasks.ReadWrite');
+    const loginCount = (message.match(/outlook auth login --add-scopes/g) ?? []).length;
+    expect(loginCount).toBe(1);
+    // Must NOT print the cache file path
+    expect(message).not.toContain('/tmp/agent-token.json');
+    // Must NOT suggest --account (that combination is a usage error)
     expect(message).not.toContain('--account');
+    // The login command line must end right after the scope name (no trailing text on that line)
+    expect(message).toMatch(/outlook auth login --add-scopes Tasks\.ReadWrite\n/);
   });
 
   it('omits --account for the default account', async () => {
