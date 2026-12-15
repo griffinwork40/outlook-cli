@@ -53,9 +53,9 @@ describe('eventBody', () => {
     });
   });
 
-  it('a zone-less timed value uses --timezone verbatim and never guesses', () => {
+  it('a zone-less timed value is normalised (seconds added) and forwarded with --timezone; without --timezone it is refused', () => {
     const body = eventBody(ctx(['--start', '2026-12-15T09:00', '--end', '2026-12-15T10:00', '--timezone', 'Eastern Standard Time']));
-    expect(body.start).toEqual({ dateTime: '2026-12-15T09:00', timeZone: 'Eastern Standard Time' });
+    expect(body.start).toEqual({ dateTime: '2026-12-15T09:00:00', timeZone: 'Eastern Standard Time' });
     expect(() => eventBody(ctx(['--start', '2026-12-15T09:00', '--end', '2026-12-15T10:00']))).toThrow(/--timezone/);
   });
 
@@ -178,5 +178,47 @@ describe('eventBody', () => {
     expect(() =>
       eventBody(ctx(['--start', '2026-12-15T19:00:00', '--end', '2026-12-15T23:00:00Z', '--timezone', 'Eastern Standard Time'])),
     ).not.toThrow();
+  });
+
+  // The end-after-start check runs for every accepted zone-less separator shape,
+  // validated and normalised through eventBody → parseTimed → parseZoneLess.
+  it('end-before-start is refused for a lowercase-t separator', () => {
+    expect(() =>
+      eventBody(ctx(['--start', '2026-03-08t03:10:00', '--end', '2026-03-08t02:30:00', '--timezone', 'UTC'])),
+    ).toThrow(/after --start/);
+  });
+
+  it('end-before-start is refused for a space separator', () => {
+    expect(() =>
+      eventBody(ctx(['--start', '2026-03-08 03:10:00', '--end', '2026-03-08 02:30:00', '--timezone', 'UTC'])),
+    ).toThrow(/after --start/);
+  });
+
+  it('end-before-start is refused when neither value carries seconds', () => {
+    expect(() =>
+      eventBody(ctx(['--start', '2026-03-08T03:10', '--end', '2026-03-08T02:30', '--timezone', 'UTC'])),
+    ).toThrow(/after --start/);
+  });
+
+  it('end-before-start is refused for a mixed-shape pair in one zone (space start, lowercase-t end)', () => {
+    expect(() =>
+      eventBody(ctx(['--start', '2026-03-08 03:10', '--end', '2026-03-08t02:30:00', '--timezone', 'UTC'])),
+    ).toThrow(/after --start/);
+  });
+
+  it('zone-less mixed-shape pair accepted: space+no-seconds start, lowercase-t end, body carries normalised values', () => {
+    const body = eventBody(ctx([
+      '--start', '2026-03-08 02:30',
+      '--end', '2026-03-08t03:15:00',
+      '--timezone', 'Eastern Standard Time',
+    ]));
+    expect(body.start).toEqual({ dateTime: '2026-03-08T02:30:00', timeZone: 'Eastern Standard Time' });
+    expect(body.end).toEqual({ dateTime: '2026-03-08T03:15:00', timeZone: 'Eastern Standard Time' });
+  });
+
+  it('a natural-language datetime is refused as not a recognised datetime', () => {
+    expect(() =>
+      eventBody(ctx(['--start', 'March 8 2026 03:10', '--end', 'March 8 2026 02:30', '--timezone', 'UTC'])),
+    ).toThrow(/not a recognised datetime/);
   });
 });

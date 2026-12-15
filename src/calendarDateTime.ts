@@ -8,12 +8,19 @@
  * guessing a zone from the machine's locale is exactly the failure this file
  * exists to prevent, because it silently books meetings at the wrong hour.
  *
+ * A zone-less timed value is accepted only in the form
+ * `YYYY-MM-DD[T|t| ]HH:MM[:SS[.fraction]]` with valid field ranges, and is
+ * normalised to `YYYY-MM-DDTHH:MM:SS[.fraction]` before being forwarded —
+ * uppercase T separator and seconds always present. The fraction is kept as
+ * typed.
+ *
  * All-day entries take dates (YYYY-MM-DD) and also require `--timezone`:
  * Graph wants midnight-to-midnight in one named zone and treats the end as
  * exclusive.
  */
 
 import { UsageError } from './errors.js';
+import { parseZoneLess } from './calendarWallClock.js';
 
 export interface CalendarDateTime {
   /** What is sent to Graph as dateTime. */
@@ -31,6 +38,7 @@ const OFFSET_RE =
   /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?([Zz]|[+-]\d{2}:?\d{2})$/;
 
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
 
 /**
  * A time zone name is passed through to Graph verbatim, so the only thing worth
@@ -124,20 +132,38 @@ function assertParsable(value: string, flagName: string): void {
 }
 
 /**
- * Parse a timed value. With no offset it is ambiguous and `timezone` is
- * required; the value is forwarded to Graph exactly as given. With an offset
- * or Z it is converted to UTC and the zone is "UTC".
+ * Parse a timed value. With an offset or Z it is converted to UTC and the
+ * zone is "UTC". Without an offset, the value must match the accepted
+ * zone-less form (YYYY-MM-DD[T|t| ]HH:MM[:SS[.fraction]]) with valid field
+ * ranges; it is normalised to uppercase T with seconds present and forwarded
+ * with the caller-supplied timezone. `--timezone` is required for zone-less
+ * values.
+ *
+ * Order of checks: (1) offset/Z branch — unambiguous, no timezone needed;
+ * (2) date-only — always a UsageError regardless of timezone; (3) zone-less
+ * format validation — always a UsageError for a malformed value regardless of
+ * timezone; (4) missing timezone check; (5) normalise and return.
+ *
+ * A malformed zone-less value with no --timezone reports the format error
+ * (step 3), not the missing-timezone error (step 4), because the value itself
+ * is wrong regardless of what timezone the caller might supply.
  */
 export function parseTimed(value: string, timezone: string | undefined, flagName: string): CalendarDateTime {
-  assertParsable(value, flagName);
-  if (OFFSET_RE.test(value.trim())) {
-    return toUtcLocal(value.trim());
+  const trimmed = value.trim();
+  if (OFFSET_RE.test(trimmed)) {
+    // Has an offset or Z: unambiguous. assertParsable guards the Date constructor.
+    assertParsable(trimmed, flagName);
+    return toUtcLocal(trimmed);
   }
-  if (DATE_ONLY_RE.test(value.trim())) {
+  if (DATE_ONLY_RE.test(trimmed)) {
     throw new UsageError(
       `--${flagName} needs a time as well as a date (e.g. 2026-01-15T09:00); use --all-day for an all-day entry.`,
     );
   }
+  // Validate and normalise the zone-less form before checking for --timezone,
+  // so a malformed value is refused with a format error regardless of whether
+  // --timezone was given.
+  const normalised = parseZoneLess(trimmed, flagName);
   if (timezone === undefined) {
     throw new UsageError(
       `--${flagName} "${value}" has no time zone offset, so the zone would be a guess.\n` +
@@ -145,7 +171,7 @@ export function parseTimed(value: string, timezone: string | undefined, flagName
         `or write the value with an offset (e.g. 2026-01-15T09:00:00-05:00 or ...Z).`,
     );
   }
-  return { dateTime: value, timeZone: validTimezone(timezone) };
+  return { dateTime: normalised, timeZone: validTimezone(timezone) };
 }
 
 /**
@@ -196,31 +222,6 @@ export function parseWindow(
   return { startDateTime, endDateTime };
 }
 
-/**
- * Parse a zone-less local datetime string into a wall-clock millisecond number
- * for SAME-ZONE ordering only. Accepts `YYYY-MM-DD[T ]HH:MM[:SS[.fraction]]`.
- * Returns undefined for any shape that does not match — the caller must skip
- * the comparison and let Graph validate instead.
- *
- * Uses Date.UTC so the result is the same on every machine regardless of the
- * local time zone: we are comparing wall-clock positions, not instants.
- */
-export function wallClockMs(dt: string): number | undefined {
-  // Covers: 2026-03-08T02:30:00, 2026-03-08T02:30, 2026-03-08 02:30:00.5
-  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?$/.exec(dt);
-  if (m === null) return undefined;
-  const [, yr, mo, dy, hr, mn, sc, fr] = m;
-  const frac = fr !== undefined ? parseFloat(`0${fr}`) * 1000 : 0;
-  return Date.UTC(
-    parseInt(yr as string, 10),
-    parseInt(mo as string, 10) - 1,
-    parseInt(dy as string, 10),
-    parseInt(hr as string, 10),
-    parseInt(mn as string, 10),
-    sc !== undefined ? parseInt(sc, 10) : 0,
-    Math.round(frac),
-  );
-}
 
 /** Next calendar day after `date` (YYYY-MM-DD), computed on the civil date. */
 export function nextDay(date: string): string {

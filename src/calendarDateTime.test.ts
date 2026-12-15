@@ -4,6 +4,8 @@
  * that says so. A value carrying an offset or Z never needs a zone. A bare
  * date is refused for timed flags and accepted (with a zone) only for
  * --all-day. Zone names are shape-checked, forwarded to Graph verbatim.
+ * Zone-less timed values are validated against strict field ranges and
+ * normalised (uppercase T, seconds always present) before being forwarded.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -15,8 +17,8 @@ import {
   parseTimed,
   parseWindow,
   timezoneFlag,
-  wallClockMs,
 } from './calendarDateTime.js';
+import { wallClockMs } from './calendarWallClock.js';
 
 describe('timezoneFlag', () => {
   it('passes a valid zone name through verbatim', () => {
@@ -90,7 +92,7 @@ describe('parseTimed', () => {
     expect(() => parseTimed('2026-01-15T09:00:00', undefined, 'start')).toThrow(/--timezone/);
   });
 
-  it('a zone-less value WITH --timezone is forwarded verbatim with that zone', () => {
+  it('a zone-less value WITH --timezone is normalised and forwarded with that zone', () => {
     expect(parseTimed('2026-01-15T09:00:00', 'America/New_York', 'start')).toEqual({
       dateTime: '2026-01-15T09:00:00',
       timeZone: 'America/New_York',
@@ -106,11 +108,90 @@ describe('parseTimed', () => {
     expect(() => parseTimed('2026-01-15T09:00:00', 'not a zone', 'start')).toThrow(UsageError);
   });
 
-  it('forwards a Windows display name verbatim', () => {
+  it('forwards a Windows display name with the normalised form', () => {
     expect(parseTimed('2026-01-15T09:00:00', 'Eastern Standard Time', 'start')).toEqual({
       dateTime: '2026-01-15T09:00:00',
       timeZone: 'Eastern Standard Time',
     });
+  });
+
+  // Each accepted shape and its normalised output.
+  it('accepts T separator (upper and lower case) and space separator, normalising to uppercase T', () => {
+    // uppercase T with seconds — already canonical
+    expect(parseTimed('2026-03-08T10:30:00', 'UTC', 'start').dateTime).toBe('2026-03-08T10:30:00');
+    // lowercase t — normalised to T
+    expect(parseTimed('2026-03-08t10:30:00', 'UTC', 'start').dateTime).toBe('2026-03-08T10:30:00');
+    // space separator — normalised to T
+    expect(parseTimed('2026-03-08 10:30:00', 'UTC', 'start').dateTime).toBe('2026-03-08T10:30:00');
+  });
+
+  it('accepts HH:MM without seconds and adds :00', () => {
+    expect(parseTimed('2026-03-08T10:30', 'UTC', 'start').dateTime).toBe('2026-03-08T10:30:00');
+    expect(parseTimed('2026-03-08t10:30', 'UTC', 'start').dateTime).toBe('2026-03-08T10:30:00');
+    expect(parseTimed('2026-03-08 10:30', 'UTC', 'start').dateTime).toBe('2026-03-08T10:30:00');
+  });
+
+  it('keeps a fractional-seconds part exactly as typed', () => {
+    expect(parseTimed('2026-03-08T10:30:00.5', 'UTC', 'start').dateTime).toBe('2026-03-08T10:30:00.5');
+    expect(parseTimed('2026-03-08T10:30:00.1234567', 'UTC', 'start').dateTime).toBe('2026-03-08T10:30:00.1234567');
+    expect(parseTimed('2026-03-08t10:30:00.5', 'UTC', 'start').dateTime).toBe('2026-03-08T10:30:00.5');
+  });
+
+  // Each refused shape.
+  it('refuses natural-language date forms', () => {
+    expect(() => parseTimed('March 8 2026 03:10', 'UTC', 'start')).toThrow(UsageError);
+  });
+
+  it('refuses a single-digit hour', () => {
+    expect(() => parseTimed('2026-03-08T3:10', 'UTC', 'start')).toThrow(UsageError);
+  });
+
+  it('refuses an impossible month', () => {
+    expect(() => parseTimed('2026-13-01T10:00', 'UTC', 'start')).toThrow(UsageError);
+  });
+
+  it('refuses a day that does not exist in the month', () => {
+    expect(() => parseTimed('2026-02-30T10:00', 'UTC', 'start')).toThrow(UsageError);
+    expect(() => parseTimed('2026-02-29T10:00', 'UTC', 'start')).toThrow(UsageError); // 2026 not a leap year
+    expect(() => parseTimed('2028-02-29T10:00', 'UTC', 'start').dateTime).not.toThrow(); // 2028 is a leap year
+  });
+
+  it('refuses hour 25, minute 60, second 60', () => {
+    expect(() => parseTimed('2026-03-08T25:00', 'UTC', 'start')).toThrow(UsageError);
+    expect(() => parseTimed('2026-03-08T10:60', 'UTC', 'start')).toThrow(UsageError);
+    expect(() => parseTimed('2026-03-08T10:00:60', 'UTC', 'start')).toThrow(UsageError);
+  });
+
+  it('refuses a compact date without hyphens', () => {
+    expect(() => parseTimed('20260308T1000', 'UTC', 'start')).toThrow(UsageError);
+  });
+
+  it('refuses an empty string', () => {
+    expect(() => parseTimed('', 'UTC', 'start')).toThrow(UsageError);
+  });
+
+  // A malformed value with no --timezone still names the right error.
+  it('a malformed zone-less value with no --timezone reports the format error, not the missing-timezone error', () => {
+    // "March 8 2026 03:10" is not a valid zone-less form; the format error fires
+    // regardless of whether --timezone was given, because the value itself is wrong.
+    expect(() => parseTimed('March 8 2026 03:10', undefined, 'start')).toThrow(UsageError);
+    expect(() => parseTimed('March 8 2026 03:10', undefined, 'start')).not.toThrow(/--timezone/);
+  });
+
+  // After normalisation, wallClockMs can always read the returned dateTime.
+  it('every accepted zone-less form returns a dateTime that wallClockMs resolves (enabling the end-before-start check)', () => {
+    for (const input of [
+      '2026-03-08T10:30:00',
+      '2026-03-08t10:30:00',
+      '2026-03-08 10:30:00',
+      '2026-03-08T10:30',
+      '2026-03-08t10:30',
+      '2026-03-08 10:30',
+      '2026-03-08T10:30:00.5',
+    ]) {
+      const dt = parseTimed(input, 'UTC', 'start').dateTime;
+      expect(wallClockMs(dt), `wallClockMs("${dt}") from "${input}"`).not.toBeUndefined();
+    }
   });
 });
 
@@ -174,32 +255,6 @@ describe('parseWindow', () => {
   it('one side supplied without the other still resolves (the other defaults)', () => {
     const w = parseWindow('2026-01-15T09:00:00Z', undefined);
     expect(w.endDateTime).toMatch(/Z$/);
-  });
-});
-
-describe('wallClockMs', () => {
-
-  it('parses T-separator with seconds', () => {
-    expect(wallClockMs('2026-03-08T02:30:00')).toBe(Date.UTC(2026, 2, 8, 2, 30, 0));
-  });
-
-  it('parses space separator without seconds', () => {
-    expect(wallClockMs('2026-03-08 02:30')).toBe(Date.UTC(2026, 2, 8, 2, 30, 0));
-  });
-
-  it('parses T-separator without seconds', () => {
-    expect(wallClockMs('2026-03-08T02:30')).toBe(Date.UTC(2026, 2, 8, 2, 30, 0));
-  });
-
-  it('handles fractional seconds', () => {
-    expect(wallClockMs('2026-03-08T02:30:00.500')).toBe(Date.UTC(2026, 2, 8, 2, 30, 0, 500));
-  });
-
-  it('returns undefined for an unparseable shape (offset-bearing string)', () => {
-    expect(wallClockMs('2026-03-08T02:30:00Z')).toBeUndefined();
-    expect(wallClockMs('2026-03-08T02:30:00+05:00')).toBeUndefined();
-    expect(wallClockMs('not-a-date')).toBeUndefined();
-    expect(wallClockMs('2026-03-08')).toBeUndefined();
   });
 });
 

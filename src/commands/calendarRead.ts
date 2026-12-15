@@ -129,17 +129,34 @@ export async function readEventsHandler(ctx: CommandContext, base: string, id?: 
   });
   // Sort locally after collection. The request asks Graph for start/dateTime
   // ascending, but the output's ordering promise must not depend on Graph
-  // honouring it — a local sort guarantees the order the caller sees. Comparing
-  // start.dateTime strings is chronologically sound because every event in one
-  // calendarView response is expressed in the zone the request asked for (the
-  // Prefer header), so the strings share the same zone offset. Events with no
-  // start sort last.
+  // honouring it — a local sort guarantees the order the caller sees.
+  //
+  // Sort key: (1) calendar date of the returned start (first 10 chars of
+  // start.dateTime — the YYYY-MM-DD portion); (2) all-day entries before timed
+  // entries on the same date; (3) the full start.dateTime string. Entries with
+  // no start.dateTime sort last. Ties are stable (Array.sort is stable in V8).
+  //
+  // Timed entries come back in the zone the Prefer header named, so comparing
+  // their full strings is chronologically sound within a single response.
+  // Whether Graph converts all-day entries under Prefer: outlook.timezone is
+  // not documented, so their position is determined only by the date portion
+  // (key 1), placing them before all timed entries on the same date (key 2).
   const sorted = [...events].sort((a, b) => {
     const sa = a.start?.dateTime;
     const sb = b.start?.dateTime;
     if (sa === undefined && sb === undefined) return 0;
     if (sa === undefined) return 1;
     if (sb === undefined) return -1;
+    // Key 1: calendar date (first 10 chars).
+    const da = sa.slice(0, 10);
+    const db = sb.slice(0, 10);
+    if (da < db) return -1;
+    if (da > db) return 1;
+    // Key 2: all-day before timed on the same date.
+    const aa = a.isAllDay === true ? 0 : 1;
+    const ab = b.isAllDay === true ? 0 : 1;
+    if (aa !== ab) return aa - ab;
+    // Key 3: full start.dateTime string.
     return sa < sb ? -1 : sa > sb ? 1 : 0;
   });
   emit(ctx, sorted, () => renderEventList(sorted, zone, 'No events in the window.'));

@@ -679,10 +679,14 @@ offset-less bound as UTC whatever the time zone preference says.
 
 **Time zones are never guessed** on create and update. A datetime that carries
 an offset (`+02:00`) or a trailing `Z` is unambiguous and is used as is
-(normalised to UTC). A datetime without one requires `--timezone <tz>` — a
-Windows name (`"Eastern Standard Time"`) or an IANA name
-(`America/New_York`), passed through to Graph verbatim — otherwise it is a
-usage error. `--all-day` takes dates (YYYY-MM-DD), requires `--timezone`, and
+(normalised to UTC). A datetime without one must be in the form
+`YYYY-MM-DDTHH:MM`, `YYYY-MM-DDTHH:MM:SS`, or with a fraction up to 7 digits
+(`T`, `t`, or a single space are all accepted as the separator); it requires
+`--timezone <tz>` — a Windows name (`"Eastern Standard Time"`) or an IANA name
+(`America/New_York`) — otherwise it is a usage error. Field ranges are
+validated (month 1–12, a day that exists in that month and year, hour 0–23,
+minute 0–59, second 0–59); the value is normalised to uppercase `T` with
+seconds always present before being forwarded to Graph. `--all-day` takes dates (YYYY-MM-DD), requires `--timezone`, and
 an optional `--end` is the LAST day, inclusive (a missing `--end` is a single
 day); the CLI converts it to Graph's midnight-to-midnight span with an
 exclusive end. `--body` and `--body-html` are mutually exclusive. Nothing is

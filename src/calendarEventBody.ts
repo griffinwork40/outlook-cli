@@ -11,7 +11,8 @@
  */
 
 import { UsageError } from './errors.js';
-import { parseAllDaySpan, parseTimed, timezoneFlag, wallClockMs } from './calendarDateTime.js';
+import { parseAllDaySpan, parseTimed, timezoneFlag } from './calendarDateTime.js';
+import { wallClockMs } from './calendarWallClock.js';
 import type { CommandContext } from './command.js';
 
 export interface AttendeeFlag {
@@ -107,7 +108,9 @@ function timedTiming(ctx: CommandContext, body: EventBody): void {
   // Compare wall-clock positions only when start and end carry the same zone
   // string — a mixed pair (e.g. one offset-converted to UTC, the other still
   // in a named zone) cannot be compared by wall-clock alone and is left for
-  // Graph to validate. An unparseable shape also skips the check.
+  // Graph to validate. Zone-less values are always normalised by parseTimed
+  // so wallClockMs resolves them; wallClockMs still returns undefined for
+  // offset-bearing strings (defensive), which also skips the check.
   if (start.timeZone === end.timeZone) {
     const startMs = wallClockMs(start.dateTime);
     const endMs = wallClockMs(end.dateTime);

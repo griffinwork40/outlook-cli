@@ -27,8 +27,9 @@ export interface RenderEvent {
 
 /**
  * The zone printed times are in: the one the read requested. Graph echoes the
- * requested zone on every timed entry, but the request is the promise — and
- * all-day entries legitimately carry the calendar's own zone.
+ * requested zone on every timed entry, but the request is the promise —
+ * whether Graph converts all-day entries under Prefer: outlook.timezone is not
+ * documented, so an all-day entry may carry the calendar's own zone.
  */
 export function renderZone(tz: string): string {
   return tz === 'UTC' ? 'UTC' : `${tz} time`;
