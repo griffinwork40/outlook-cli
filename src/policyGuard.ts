@@ -16,16 +16,19 @@ import { dirname, resolve } from 'node:path';
 import type { CommandContext } from './command.js';
 import { PolicyRefusedError } from './errors.js';
 import { POLICY_ENV, loadDenyList, loadPolicy, sameFolder, type MutationPolicy } from './policy.js';
+import { evaluateCalendarClause } from './policyCalendar.js';
 import type { RequestSpec } from './types.js';
 
 export interface PolicyVerdict {
   policyPath: string;
   allowed: boolean;
-  /** Which clause refused: policy-file, allowCommands, request-path, move.allowedDestinations, move, move.denySenders. */
+  /** Which clause refused: policy-file, allowCommands, request-path, move.allowedDestinations, move, move.denySenders, calendar.*, calendar. */
   rule?: string;
   reason?: string;
   /** Deny-list status for a move into a protected destination. */
   senderCheck?: 'passed' | 'skipped-dry-run';
+  /** Attendee/organizer check for a calendar event update or delete. */
+  eventCheck?: 'passed' | 'skipped-dry-run';
 }
 
 export interface PolicyInput {
@@ -38,6 +41,14 @@ export interface PolicyInput {
   dryRun: boolean;
   /** GET the message's sender address. Never called under dry-run. */
   lookupSender: (messageId: string) => Promise<string | undefined>;
+  /**
+   * GET an event's attendees and organizer for the calendar clause. The path
+   * arrives as the exact event path the write targets, so the lookup hits the
+   * same mailbox (/me or /users/{id}). Never called under dry-run.
+   */
+  lookupEvent?: (path: string) => Promise<
+    { attendees?: unknown[]; isOrganizer?: unknown } | undefined
+  >;
   now?: () => number;
 }
 
@@ -146,6 +157,23 @@ export async function evaluatePolicy(input: PolicyInput): Promise<PolicyVerdict 
   const pathProblem = unsafePathReason(input.spec.url);
   if (pathProblem !== undefined) return refuse('request-path', pathProblem);
 
+  // The calendar clause runs for every mutating request from the `calendar`
+  // command, after allowCommands and request-path. Unknown shapes refuse.
+  if (input.command === 'calendar') {
+    const calendar = await evaluateCalendarClause({
+      policy,
+      spec: input.spec,
+      dryRun: input.dryRun,
+      lookupEvent: input.lookupEvent ?? (async () => undefined),
+    });
+    if (calendar.kind === 'refuse') return refuse(calendar.rule, calendar.reason);
+    return {
+      policyPath: path,
+      allowed: true,
+      ...(calendar.eventCheck === undefined ? {} : { eventCheck: calendar.eventCheck }),
+    };
+  }
+
   const move = moveTarget(input.spec) ?? purgeTarget(input.spec);
   if (move === undefined) return { policyPath: path, allowed: true };
   const { destination, messageId } = move;
@@ -187,7 +215,7 @@ export async function evaluatePolicy(input: PolicyInput): Promise<PolicyVerdict 
  * create`). For every other command positionals[0] is a resource id, not a
  * subcommand keyword, and must NOT be forwarded to commandAllowed.
  */
-const SUBCOMMAND_COMMANDS = new Set(['draft', 'folders', 'rules']);
+const SUBCOMMAND_COMMANDS = new Set(['draft', 'folders', 'rules', 'calendar', 'tasks']);
 
 async function verdictFor(ctx: CommandContext, spec: RequestSpec): Promise<PolicyVerdict | undefined> {
   const subcommand =
@@ -211,6 +239,26 @@ async function verdictFor(ctx: CommandContext, spec: RequestSpec): Promise<Polic
       );
       return message?.from?.emailAddress?.address;
     },
+    lookupEvent: async (eventPath) => {
+      // eventPath arrives as the write target's path INCLUDING the Graph base
+      // prefix (/v1.0/...), but client.get takes a path RELATIVE to that base
+      // — strip it so the lookup actually hits the same mailbox. The trailing
+      // id is already encodeURIComponent-wrapped by the calendar command;
+      // re-encode after a decode to normalize exotic percent-sequences, as
+      // lookupSender does. No match means an unexpected shape: the caller's
+      // clause treats undefined as refuse, so this stays fail-closed.
+      const match = /^(?:https?:\/\/[^/]+)?\/v1\.0(\/(?:me|users\/[^/]+)\/calendar\/events\/[^/]+)$/.exec(
+        eventPath,
+      );
+      if (match === null) return undefined;
+      const basePath = match[1] ?? '';
+      const cut = basePath.lastIndexOf('/');
+      const id = encodeURIComponent(decodeURIComponent(basePath.slice(cut + 1)));
+      return ctx.client.get<{ attendees?: unknown[]; isOrganizer?: boolean }>(
+        `${basePath.slice(0, cut)}/${id}`,
+        { $select: 'attendees,isOrganizer' },
+      );
+    },
   });
 }
 
@@ -229,7 +277,7 @@ export async function enforcePolicy(ctx: CommandContext, spec: RequestSpec): Pro
       ),
     );
   }
-  throw new PolicyRefusedError(rule, reason);
+  throw new PolicyRefusedError(rule, reason, verdict.policyPath);
 }
 
 /** For --dry-run: the verdict without any network call (undefined when no policy is set). */
@@ -247,6 +295,12 @@ export function renderVerdict(verdict: PolicyVerdict): string {
     return (
       `${head} would ALLOW unless the message's sender is on the deny list ` +
       `(the sender lookup is a network call, so --dry-run skipped it).`
+    );
+  }
+  if (verdict.eventCheck === 'skipped-dry-run') {
+    return (
+      `${head} would ALLOW unless the event turns out to have attendees or another ` +
+      `organizer (the event lookup is a network call, so --dry-run skipped it).`
     );
   }
   return `${head} would ALLOW this request.`;

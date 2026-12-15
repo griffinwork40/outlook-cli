@@ -45,7 +45,7 @@ const COMPOSE_FLAGS: readonly string[] = [
  * belongs here.
  */
 export const COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
-  auth: ['readonly', 'scopes'],
+  auth: ['readonly', 'scopes', 'add-scopes'],
   me: [],
   list: ['folder', 'limit', 'all', 'unread'],
   get: ['html'],
@@ -78,6 +78,31 @@ export const COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
   flag: [],
   unflag: [],
   rules: ['name', 'folder', 'from', 'sender-contains', 'mark-read', 'stop-processing', 'enabled', 'sequence'],
+  // `tasks` dispatches subcommands; --no-due records as the bare name `due`.
+  tasks: ['list', 'status', 'top', 'all', 'limit', 'title', 'due', 'body', 'importance', 'reminder', 'timezone'],
+  // `calendar` dispatches subcommands; --no-send-response records as the bare
+  // name `send-response`.
+  calendar: [
+    'user',
+    'subject',
+    'start',
+    'end',
+    'timezone',
+    'all-day',
+    'attendee',
+    'body',
+    'body-html',
+    'location',
+    'limit',
+    'show-as',
+    'private',
+    'reminder',
+    'accept',
+    'decline',
+    'tentative',
+    'comment',
+    'send-response',
+  ],
 };
 
 /** Levenshtein, capped — only used to build a "did you mean" hint. */

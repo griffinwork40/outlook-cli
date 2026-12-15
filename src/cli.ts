@@ -55,6 +55,8 @@ import {
   replyCommand,
 } from './commands/reply.js';
 import { rulesCommand } from './commands/rules.js';
+import { calendarCommand } from './commands/calendar.js';
+import { tasksCommand } from './commands/tasks.js';
 import { searchCommand } from './commands/search.js';
 import { sendCommand } from './commands/send.js';
 
@@ -80,6 +82,8 @@ const COMMANDS: readonly CommandSpec[] = [
   flagCommand,
   unflagCommand,
   rulesCommand,
+  calendarCommand,
+  tasksCommand,
 ];
 
 const REGISTRY = new Map<string, CommandSpec>(
@@ -100,6 +104,10 @@ const GROUPS: readonly { title: string; names: readonly string[] }[] = [
   {
     title: 'Send',
     names: ['send', 'reply', 'reply-all', 'forward', 'draft'],
+  },
+  {
+    title: 'Calendar & tasks',
+    names: ['calendar', 'tasks'],
   },
   {
     title: 'Organize',
@@ -129,7 +137,7 @@ function packageVersion(): string {
 
 function helpText(): string {
   const lines: string[] = [
-    'outlook — Microsoft Graph Outlook Mail from the command line',
+    'outlook — Outlook mail, calendar, tasks and contacts over Microsoft Graph',
     '',
     'Usage: outlook <command> [options]',
     '',

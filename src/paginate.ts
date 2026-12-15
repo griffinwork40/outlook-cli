@@ -15,6 +15,13 @@ export async function* pageItems<T>(
   client: GraphClient,
   path: string,
   query?: Record<string, unknown>,
+  /**
+   * Extra request headers, sent with EVERY page. A nextLink carries the query
+   * of the original call but not its headers, and Graph applies preferences
+   * such as `Prefer: outlook.timezone` per request, so a header sent only with
+   * the first page would leave later pages in a different time zone.
+   */
+  headers?: Record<string, string>,
 ): AsyncGenerator<T> {
   const seen = new Set<string>();
   let url: string | undefined = path;
@@ -31,6 +38,9 @@ export async function* pageItems<T>(
     // overload) since this function's query type is the wider
     // Record<string, unknown> mandated by the paginate.ts contract.
     const spec = client.buildSpec('GET', url, undefined, urlQuery);
+    // Merge, never replace: buildSpec seeded the GET's own defaults
+    // (Prefer: IdType="ImmutableId") and the caller's extras ride alongside.
+    if (headers !== undefined) spec.headers = { ...spec.headers, ...headers };
     const page: GraphCollection<T> = await client.request<GraphCollection<T>>(spec);
     for (const item of page.value) {
       yield item;
@@ -45,6 +55,11 @@ export async function* pageItems<T>(
 
 export interface CollectItemsOptions {
   query?: Record<string, unknown>;
+  /**
+   * Extra request headers sent with every page (merged into whatever buildSpec
+   * seeded, never replacing it), e.g. `Prefer: outlook.timezone`.
+   */
+  headers?: Record<string, string>;
   /** Stop as soon as this many items are collected — truncates mid-page. */
   limit?: number;
   /** Follow every nextLink to exhaustion. Ignored when `limit` is set. */
@@ -56,7 +71,7 @@ export async function collectItems<T>(
   path: string,
   opts?: CollectItemsOptions,
 ): Promise<T[]> {
-  const { query, limit, all } = opts ?? {};
+  const { query, headers, limit, all } = opts ?? {};
 
   if (limit === undefined && !all) {
     // Default: exactly one page, no nextLink follow at all.
@@ -66,7 +81,7 @@ export async function collectItems<T>(
   }
 
   const results: T[] = [];
-  for await (const item of pageItems<T>(client, path, query)) {
+  for await (const item of pageItems<T>(client, path, query, headers)) {
     results.push(item);
     if (limit !== undefined && results.length >= limit) break;
   }

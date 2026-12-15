@@ -97,12 +97,28 @@ function printDevicePrompt(ctx: CommandContext, device: DeviceCodeResponse): voi
 async function loginHandler(ctx: CommandContext): Promise<void> {
   const readOnly = ctx.args.bool('readonly');
   const scopes = scopesFlag(ctx);
+  const addScopes = addScopesFlag(ctx);
   if (readOnly && scopes !== undefined) {
     throw new UsageError('--readonly and --scopes cannot be combined; list the read scopes you want in --scopes.');
   }
+  if (addScopes !== undefined && scopes !== undefined) {
+    throw new UsageError(
+      '--add-scopes and --scopes cannot be combined: --scopes replaces the default set, --add-scopes widens it.',
+    );
+  }
+  if (readOnly && addScopes !== undefined) {
+    throw new UsageError(
+      '--add-scopes widens the default grant and is meaningless next to --readonly; ' +
+        'sign in normally and add only the write scopes you need.',
+    );
+  }
   const tokens = await ctx.auth.login(
     (device) => printDevicePrompt(ctx, device),
-    { readOnly, ...(scopes !== undefined ? { scopes } : {}) },
+    {
+      readOnly,
+      ...(scopes !== undefined ? { scopes } : {}),
+      ...(addScopes !== undefined ? { addScopes } : {}),
+    },
   );
 
   // The stored refresh token is only as private as the file holding it, and
@@ -169,13 +185,23 @@ function scopesFlag(ctx: CommandContext): string[] | undefined {
   return parseScopeList(raw);
 }
 
+/** `--add-scopes a,b,c`, normalized like --scopes; undefined when absent. */
+function addScopesFlag(ctx: CommandContext): string[] | undefined {
+  if (!ctx.args.has('add-scopes')) return undefined;
+  const raw = ctx.args.str('add-scopes');
+  if (raw === undefined || raw.trim() === '') {
+    throw new UsageError('--add-scopes requires a comma-separated list, e.g. --add-scopes Calendars.ReadWrite');
+  }
+  return parseScopeList(raw);
+}
+
 async function authHandler(ctx: CommandContext): Promise<void> {
   // Note: ParsedArgs.str(name, fallback) keys off a *named* flag (--name),
   // not a positional index — positionals are read directly off the array.
   const subcommand = ctx.args.positionals[0] ?? 'status';
-  if (subcommand !== 'login' && ctx.args.has('scopes')) {
+  if (subcommand !== 'login' && (ctx.args.has('scopes') || ctx.args.has('add-scopes'))) {
     throw new UsageError(
-      '--scopes applies only to "outlook auth login"; refresh reuses the scope set recorded at login.',
+      '--scopes/--add-scopes apply only to "outlook auth login"; refresh reuses the scope set recorded at login.',
     );
   }
   switch (subcommand) {
@@ -200,7 +226,8 @@ export const authCommand: CommandSpec = {
   name: 'auth',
   summary: 'Manage local sign-in: login, status, logout, refresh, list',
   usage:
-    'outlook auth [login|status|logout|refresh|list] [--account <name>] [--readonly | --scopes <list>] [--json]\n' +
+    'outlook auth [login|status|logout|refresh|list] [--account <name>] ' +
+    '[--readonly | --scopes <list> | --add-scopes <list>] [--json]\n' +
     '\n' +
     '  --account   Act on this named account (default: OUTLOOK_ACCOUNT, else\n' +
     '              "default"). Each account has its own token cache, so\n' +
@@ -213,7 +240,10 @@ export const authCommand: CommandSpec = {
     '  --scopes    On login: request exactly these comma-separated scopes\n' +
     '              (offline_access is added if missing). The set is stored\n' +
     '              with the token and reused by refresh. Pair with\n' +
-    '              GRAPH_TOKEN_CACHE to keep a narrow token in its own file.',
+    '              GRAPH_TOKEN_CACHE to keep a narrow token in its own file.\n' +
+    '  --add-scopes On login: ADD these comma-separated scopes to the default\n' +
+    '              set (e.g. Calendars.ReadWrite to write events) instead of\n' +
+    '              replacing it. Mutually exclusive with --scopes/--readonly.',
   mutating: false,
   handler: authHandler,
 };

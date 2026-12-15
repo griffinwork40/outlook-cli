@@ -21,7 +21,7 @@ import type {
   TokenResponse,
   TokenSet,
 } from './types.js';
-import { scopesForMode } from './types.js';
+import { loginScopes, scopesForMode } from './types.js';
 
 /** getAccessToken refreshes proactively once the token is this close to expiry. */
 const REFRESH_SKEW_MS = 60_000;
@@ -43,9 +43,16 @@ export interface LoginOptions {
   readOnly?: boolean;
   /**
    * Request exactly these scopes (already normalized by parseScopeList, so
-   * `offline_access` is included). Mutually exclusive with readOnly.
+   * `offline_access` is included). Mutually exclusive with readOnly and
+   * with addScopes.
    */
   scopes?: readonly string[];
+  /**
+   * Widen the current mode's base set (DEFAULT_SCOPES, or READONLY_SCOPES
+   * with readOnly) — see loginScopes. Mutually exclusive with `scopes`,
+   * which replaces the base instead of extending it.
+   */
+  addScopes?: readonly string[];
 }
 
 export interface Authenticator {
@@ -129,9 +136,18 @@ export function createAuthenticator(
     ): Promise<TokenSet> {
       const mode: GrantMode = opts.readOnly ? 'readonly' : 'full';
       const custom = opts.scopes !== undefined ? [...opts.scopes] : undefined;
+      // --add-scopes is a LOGIN-only widening of DEFAULT_SCOPES; the command
+      // layer refuses it next to --readonly or --scopes, but a programmatic
+      // caller must not be able to widen the readonly base either.
+      if (opts.addScopes !== undefined && (opts.readOnly === true || custom !== undefined)) {
+        throw new Error('addScopes is invalid with readOnly or scopes (login widens DEFAULT_SCOPES only)');
+      }
+      // The exact set we ask for, recorded in grantScopes so refresh reuses
+      // it (and assertGrantIncludes can check against it locally).
+      const request = loginScopes(mode, opts.addScopes, custom);
       const deviceCode = await requestDeviceCode(
         cfg,
-        custom ?? scopesForMode(mode),
+        request,
         fetchImpl,
       );
       onPrompt(deviceCode);
@@ -146,7 +162,13 @@ export function createAuthenticator(
       const tokens: TokenSet = {
         ...toTokenSet(tokenResponse, now()),
         mode,
-        ...(custom !== undefined ? { grantScopes: custom } : {}),
+        // Record the requested set when the user shaped it (--scopes /
+        // --add-scopes): those sessions must not lose their set at the first
+        // refresh. A plain login keeps storing nothing, which grants no extra
+        // information (refresh would re-request the same base set anyway).
+        ...(opts.scopes !== undefined || opts.addScopes !== undefined
+          ? { grantScopes: [...request] }
+          : {}),
       };
       await store.save(tokens);
       return tokens;

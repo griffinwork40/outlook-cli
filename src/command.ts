@@ -107,6 +107,7 @@ function verdictJson(verdict: PolicyVerdict): Record<string, unknown> {
     ...(verdict.rule === undefined ? {} : { rule: verdict.rule }),
     ...(verdict.reason === undefined ? {} : { reason: verdict.reason }),
     ...(verdict.senderCheck === undefined ? {} : { senderCheck: verdict.senderCheck }),
+    ...(verdict.eventCheck === undefined ? {} : { eventCheck: verdict.eventCheck }),
   };
 }
 

@@ -1,7 +1,7 @@
 {
   "name": "@griffinwork40/outlook-cli",
   "version": "1.1.0",
-  "description": "Lightweight CLI wrapper for the Microsoft Graph v1.0 Outlook Mail API",
+  "description": "Lightweight CLI wrapper for the Microsoft Graph v1.0 Outlook Mail, Calendar, Tasks and Contacts APIs",
   "type": "module",
   "license": "MIT",
   "author": "Griffin Long",
@@ -18,6 +18,10 @@
     "microsoft-graph",
     "graph-api",
     "email",
+    "calendar",
+    "tasks",
+    "todo",
+    "contacts",
     "cli",
     "oauth2",
     "device-code"

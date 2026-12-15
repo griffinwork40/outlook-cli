@@ -301,3 +301,42 @@ export const READONLY_SCOPES = [
 export function scopesForMode(mode: GrantMode): readonly string[] {
   return mode === 'readonly' ? READONLY_SCOPES : DEFAULT_SCOPES;
 }
+
+/**
+ * Deduplicate a scope list, preserving first-seen order, matching
+ * case-insensitively the way parseScopeList does (Azure scopes are
+ * case-insensitive; `Mail.Read` and `mail.read` are the same grant, and
+ * showing both on the consent screen is noise).
+ * `offline_access` stays included by convention: parseScopeList adds it, and
+ * a token cannot refresh without it.
+ */
+export function uniqueScopes(scopes: readonly string[]): readonly string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const scope of scopes) {
+    const key = scope.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(scope);
+  }
+  return result;
+}
+
+/**
+ * The scopes to ACTUALLY REQUEST for a login.
+ *
+ * `--add-scopes` widens DEFAULT_SCOPES — it never replaces the base and never
+ * combines with `--readonly` (the command layer refuses that combination), so
+ * a readonly base can never be widened. Case-insensitive de-duplication keeps
+ * Azure's consent screen clean. The result is recorded as `grantScopes` at
+ * login so refresh re-requests exactly this set.
+ */
+export function loginScopes(
+  mode: GrantMode,
+  add?: readonly string[],
+  exact?: readonly string[],
+): readonly string[] {
+  if (exact !== undefined) return uniqueScopes(exact);
+  const base = scopesForMode(mode);
+  return add === undefined ? base : uniqueScopes([...base, ...add]);
+}

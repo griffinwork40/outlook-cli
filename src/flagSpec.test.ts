@@ -17,6 +17,7 @@ import { UsageError } from './errors.js';
 
 import { attachmentsCommand } from './commands/attachments.js';
 import { authCommand } from './commands/auth.js';
+import { calendarCommand } from './commands/calendar.js';
 import { contactsCommand } from './commands/contacts.js';
 import { draftCommand } from './commands/draft.js';
 import {
@@ -38,6 +39,7 @@ import {
 import { searchCommand } from './commands/search.js';
 import { sendCommand } from './commands/send.js';
 import { rulesCommand } from './commands/rules.js';
+import { tasksCommand } from './commands/tasks.js';
 
 /**
  * Rebuilt independently of cli.ts's (unexported) COMMANDS array, from each
@@ -65,6 +67,8 @@ const REGISTERED_COMMANDS = [
   unflagCommand,
   rulesCommand,
   contactsCommand,
+  tasksCommand,
+  calendarCommand,
 ] as const;
 
 describe('assertKnownFlags — known flags pass', () => {
@@ -159,5 +163,24 @@ describe('assertKnownFlags — contacts command (end-to-end flag validation)', (
 
   it('rejects a completely unknown flag', () => {
     expect(() => assertKnownFlags('contacts', ['bogus'])).toThrow(UsageError);
+  });
+});
+
+describe('assertKnownFlags — tasks command (end-to-end flag validation)', () => {
+  it('accepts the flags used by tasks list', () => {
+    expect(() => assertKnownFlags('tasks', ['list', 'status', 'top', 'all', 'limit'])).not.toThrow();
+  });
+
+  it('accepts the flags used by tasks create/update', () => {
+    const flags = ['title', 'due', 'body', 'importance', 'reminder', 'timezone', 'status', 'list'];
+    expect(() => assertKnownFlags('tasks', flags)).not.toThrow();
+  });
+
+  it('rejects a typo like --titel and suggests --title', () => {
+    expect(() => assertKnownFlags('tasks', ['titel'])).toThrow(UsageError);
+  });
+
+  it('rejects a completely unknown flag', () => {
+    expect(() => assertKnownFlags('tasks', ['bogus'])).toThrow(UsageError);
   });
 });

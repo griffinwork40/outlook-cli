@@ -1,8 +1,9 @@
 # outlook-cli
 
-A lightweight CLI wrapper for the **Microsoft Graph v1.0 Outlook Mail API** —
-read, search, send, reply, forward, draft, organize, and handle attachments
-from the shell or from an agent.
+A lightweight CLI wrapper for the **Microsoft Graph v1.0 Outlook Mail, Calendar,
+Tasks and Contacts APIs** — read, search, send, reply, forward, draft, organize,
+handle attachments, book calendar events, and manage To Do tasks from the shell
+or from an agent.
 
 Built so an AI agent can do everything email-related through a Microsoft
 account without a browser.
@@ -149,6 +150,41 @@ chokepoint that implements `--dry-run`. Reads are never affected.
 | `allowCommands` | Mutating commands that may run. `"draft create"` allows one subcommand; `"draft"` allows them all. Anything else (send, reply, rules create, purge) is refused. |
 | `move.allowedDestinations` | Folder ids or well-known names a move (including `delete`, which moves to `deleteditems`) may target. Well-known names match case-insensitively; ids match exactly, so list the form the agent will pass. |
 | `move.denySenders` | Before a move into one of `destinations`, the CLI fetches the message's `from` (`GET /me/messages/{id}?$select=from`) and refuses if that address is in `file` (relative to the policy file): a JSON array of addresses, or `{"addresses": [...], "built_at": "<ISO time>"}`. |
+| `calendar.allowAttendees` | The only way an event may carry attendees, or an event with attendees (or organized by someone else) may be changed or deleted. Off unless set to `true`; applies even when the `calendar` key is absent. |
+| `calendar.allowRespond` | The only way `calendar respond` may run (accept, decline, tentative). Off unless set to `true`; applies even when the `calendar` key is absent. |
+| `calendar.allowUsers` | An array of mailboxes. Under a policy, any calendar write that uses `--user` is refused unless the mailbox is listed here — matched against the mailbox as passed on the command line, case-insensitively. Absent or empty: only the signed-in mailbox may be written. Checked before `allowAttendees` and `allowRespond`, so those switches cannot widen it. |
+
+The assistant case: the agent may book and manage the owner's own meetings and
+tasks, but nothing that reaches another person — no invitations, no meeting
+responses, no other mailbox.
+
+```json
+{
+  "$comment": "assistant agent: books the owner's own meetings and manages tasks; nothing sends to anyone else",
+  "allowCommands": ["calendar", "tasks"],
+  "calendar": { "allowAttendees": false, "allowRespond": false }
+}
+```
+
+The shared-calendar case: the agent signs in as itself and may write private
+entries to one named owner's shared calendar. No attendees, no meeting
+responses, and no other mailbox — `--user owner@example.com` is the only write
+target the policy allows:
+
+```json
+{
+  "$comment": "assistant agent: private entries on one owner's shared calendar",
+  "allowCommands": ["calendar"],
+  "calendar": { "allowUsers": ["owner@example.com"] }
+}
+```
+
+A bare `"calendar"` in `allowCommands` allows every calendar subcommand —
+including ones that reach other people — which is exactly why `respond`,
+attendees and `--user` targets have their own switches. Tasks have no clause
+of their own: they mutate only your own To Do data, so they are gated by
+`allowCommands` alone (a bare `"tasks"` allows every subcommand;
+`"tasks create"`, `"tasks complete"` and the like allow one each).
 
 It fails closed. A missing, unparseable or misspelled policy file (unknown keys
 are errors) refuses every mutation. A deny list that is missing, unparseable,
@@ -172,6 +208,49 @@ outlook move <id> --folder inbox --dry-run
 # Policy (/home/me/.afk/config/agent-policy.json): would REFUSE (move.allowedDestinations): ...
 ```
 
+### What the `calendar` clause guarantees — and what it does not
+
+When `OUTLOOK_POLICY` is set, the calendar clause refuses, with a named rule
+(`calendar.allowUsers`, `calendar.allowAttendees`, `calendar.allowRespond` or
+`calendar`):
+
+- any write that uses `--user` against a mailbox not listed in
+  `calendar.allowUsers` — checked before the attendee and respond switches, so
+  no other switch can widen it;
+- an event created with attendees (a POST that would send meeting requests);
+- any change or delete of an event that has attendees, or that the calendar
+  owner does not organize (the CLI reads the event's `attendees` and
+  `isOrganizer` before the write, against the same mailbox the write targets);
+- accepting, declining or tentatively accepting a meeting;
+- any other calendar write the clause does not recognise — unknown shapes are
+  refused, not allowed.
+
+`allowAttendees` and `allowRespond` are off unless set to `true`, even when the
+`calendar` key is absent from the policy file. An absent or empty
+`allowUsers` means only the signed-in mailbox can be written. Reads are never checked against the policy:
+`calendar list` and `calendar get` work under any policy, with any sign-in that
+carries `Calendars.Read` or `Calendars.ReadWrite`. A collection-wide delete
+is never possible: no command in this CLI issues one, and the clause refuses
+the request shape anyway.
+
+It does **not** guarantee:
+
+- anything when `OUTLOOK_POLICY` is unset — the clause only runs when a policy
+  file is in force;
+- anything about other tools using the same token. The token itself can still do
+  all of this through Graph directly, so the policy confines this CLI, not the
+  grant (pair it with a scoped token, as described at the top of this section);
+- a final answer from `--dry-run`. The attendee/organizer check is a network
+  lookup, so a dry run skips it and says so ("would ALLOW unless the event turns
+  out to have attendees or another organizer");
+- atomicity: there is a small window between the event lookup and the write
+  during which the event could change.
+
+Under a policy, every request the CLI builds also goes through a request-path
+check: no segment may be one the URL parser would rewrite (dot segments,
+backslashes, encoded slashes, double-encoding), so a crafted message or
+mailbox id cannot move the request somewhere else.
+
 The policy is a guard inside the CLI, not an operating-system boundary. A
 process that can run its own code as your user can read the token cache and
 call Graph directly, or unset the variable. Pair it with a scoped token (a
@@ -186,7 +265,7 @@ reach.
 ### Auth
 | Command | Purpose |
 |---|---|
-| `outlook auth login` | Device-code sign-in (`--readonly`, or `--scopes a,b` for an exact scope set) |
+| `outlook auth login` | Device-code sign-in (`--readonly`, `--scopes a,b` for an exact scope set, or `--add-scopes a,b` to add scopes to the default set) |
 | `outlook auth status` | Signed-in identity and token expiry (token never printed) |
 | `outlook auth refresh` | Force a token refresh |
 | `outlook auth logout` | Delete the cached token |
@@ -224,14 +303,74 @@ full-grant one. All accounts share one Azure app registration; with
 `GRAPH_TENANT_ID=common` it signs in both personal and work/school accounts.
 
 A plain `outlook auth login` requests `offline_access`, `User.Read`,
-`Mail.ReadWrite`, `Mail.Send`, `MailboxSettings.ReadWrite`, `Contacts.Read`,
-`Calendars.Read`, `Files.Read.All` and `Sites.Read.All`. The last three are
-read-only and let the same token read calendar events and search or download
-OneDrive/SharePoint files through Graph. `Files.Read.All` and `Sites.Read.All`
-are delegated permissions that need **admin consent** in the Azure app
-registration on work/school tenants; `Calendars.Read` does not. See
+`Mail.ReadWrite`, `Mail.Send`, `MailboxSettings.ReadWrite`,
+`Contacts.ReadWrite`, `Calendars.Read`, `Files.Read.All` and `Sites.Read.All`.
+The last three are read-only and let the same token read calendar events and
+search or download OneDrive/SharePoint files through Graph. `Files.Read.All` and
+`Sites.Read.All` are delegated permissions that need **admin consent** in the
+Azure app registration on work/school tenants; `Calendars.Read` does not. See
 [SETUP.md](./SETUP.md#admin-consent-for-filesreadall-and-sitesreadall).
 `--readonly` keeps its smaller mail-only set.
+
+### Signing in with calendar and task write scopes
+
+Calendar writes (`calendar create/update/delete/respond`) and every task
+subcommand that changes a task need write scopes that are **not** in the default
+grant. They are opt-in, one sign-in at a time:
+
+```bash
+# default grant + calendar and task writes
+outlook auth login --add-scopes Calendars.ReadWrite,Tasks.ReadWrite
+
+# shared-calendar variant: a calendar someone else shared with you (only needed
+# with --user; Calendars.ReadWrite.Shared grants no access to /me)
+outlook auth login --add-scopes Calendars.ReadWrite.Shared
+```
+
+`--add-scopes` adds the listed scopes to the default set (de-duplicated) and
+records the full set with the token, so refreshes keep it. It is mutually
+exclusive with `--scopes` and `--readonly`, and applies only to `login`.
+
+Upgrading never widens an existing sign-in: a token signed in before this stays
+as narrow as it was. You must sign in again (`outlook auth login --add-scopes`
+widens the cached grant in place; `outlook auth logout` first if you want a
+clean cache). The Azure app registration must also have the delegated
+permissions added, or the consent screen cannot offer them (see
+[SETUP.md](./SETUP.md#optional-calendar-and-task-write-scopes)).
+
+To keep a wide token apart from another — say, the assistant's own — give it
+its own cache:
+
+```bash
+outlook auth login --account agent --add-scopes Calendars.ReadWrite,Tasks.ReadWrite
+outlook list --account agent                        # or:
+export GRAPH_TOKEN_CACHE=~/.afk/state/outlook/agent-token.json
+```
+
+`--account` and `GRAPH_TOKEN_CACHE` together are refused; pick one. `auth list`
+marks each cache `scoped` when a `--scopes`/`--add-scopes` grant was recorded.
+
+When a command needs a scope the cached sign-in is known not to carry, it
+fails locally before any network call (exit 3) and names the fix:
+
+```
+This session was not signed in with the Calendars.ReadWrite scope, so it cannot run that command.
+
+Re-authorize with the scope it needs:  outlook auth login --add-scopes Calendars.ReadWrite
+```
+
+The fix matches how this invocation selected its account, so the re-login
+widens the grant the command actually reads: a bare `--add-scopes <scope>` for
+the default account, `--add-scopes <scope> --account <name>` for a named
+account (`--account` or `OUTLOOK_ACCOUNT`), and, when `GRAPH_TOKEN_CACHE`
+chose the cache, a re-login that keeps the same environment set
+(`GRAPH_TOKEN_CACHE="<path>" outlook auth login --add-scopes <scope>` — naming
+an account next to it would itself be a usage error).
+
+The check is a local courtesy, not a boundary: when no scope list is cached
+(a token written before `--scopes` existed records none) it does nothing, and
+Graph's own 403 remains the authority. A `--dry-run` never fails on it — a dry
+run prints the request regardless of the token.
 
 ### Reading
 | Command | Purpose |
@@ -453,6 +592,145 @@ Drafts are the safest way to send: compose, inspect, then send as a separate act
 | `outlook flag <messageId>` / `unflag` | Set follow-up flag |
 | `outlook folders create --name <text>` | Create a folder (Graph creates at root only) |
 
+### Tasks
+
+Microsoft To Do task lists and tasks, via Graph `/me/todo`. Reads need
+`Tasks.Read` (or `Tasks.ReadWrite`); writes need `Tasks.ReadWrite` — both are
+opt-in at sign-in (`outlook auth login --add-scopes Tasks.ReadWrite`). There is
+no `--user`: Graph To Do has no delegate model for another person's tasks, so
+`outlook tasks` only ever targets the signed-in account (`/me`).
+
+The default list is the one whose `wellknownListName` is `defaultList`. Every
+subcommand that touches one task takes `--list <id|name>`, where the value is a
+list id or an exact (case-insensitive) display name; a missing or ambiguous match
+is an error that lists the candidates.
+
+| Command | Purpose |
+|---|---|
+| `outlook tasks lists` | List your task lists (id, name, whether default/shared) |
+| `outlook tasks list [--list <id\|name>] [--status open\|completed\|all] [--top <n>] [--all] [--limit N]` | List tasks (default: the first 25 open tasks in the default list; `--all` or `--limit` for more) |
+| `outlook tasks get <taskId> [--list <id\|name>]` | Show one task |
+| `outlook tasks create --title <t> [--due <date\|datetime>] [--body <s>] [--importance low\|normal\|high] [--reminder <datetime>] [--timezone <tz>] [--list <id\|name>]` | Create a task |
+| `outlook tasks update <taskId> [--title] [--due\|--no-due] [--body] [--importance] [--status notStarted\|inProgress\|completed\|waitingOnOthers\|deferred] [--list <id\|name>]` | Change fields on a task |
+| `outlook tasks complete <taskId> [--list <id\|name>]` | Mark a task completed (a PATCH — To Do v1.0 has no complete action) |
+| `outlook tasks delete <taskId> [--list <id\|name>]` | Delete a task |
+
+**Time zones are never guessed.** A `--due` or `--reminder` value that carries
+an offset or a trailing `Z` is unambiguous and is normalised to UTC; such a
+value ignores `--timezone`. A bare date (`2026-12-15`) or a bare datetime
+without an offset is a *local* value and requires `--timezone <tz>` (a Windows
+or IANA name), or it is a usage error — so a reminder never silently lands in
+the wrong zone. A date-only `--due` is stored as midnight in that zone (how
+Microsoft To Do itself stores an all-day due date). A bare datetime must carry
+seconds (`2026-12-16T09:00:00`): Graph rejects a due/reminder value without
+them, so the CLI refuses the shape itself rather than forwarding it. `--status`
+on `update` is a task status (`notStarted`, `inProgress`, `completed`,
+`waitingOnOthers`, `deferred`); on `list` it filters open/completed/all.
+`--due` sets a due date, `--no-due` clears it.
+
+```bash
+# Sign in once with the write scope (adds to the default grant, de-duplicated):
+outlook auth login --add-scopes Tasks.ReadWrite
+
+outlook tasks lists
+outlook tasks list                         # open tasks, default list
+outlook tasks list --status completed --top 50
+outlook tasks update <taskId> --title "New title" --importance high
+outlook tasks create --title "Send invoice" --due 2026-12-20 --timezone UTC
+outlook tasks create --title "Call Sam" --reminder 2026-12-16T09:00:00-05:00
+outlook tasks update <taskId> --no-due
+outlook tasks complete <taskId>
+outlook tasks delete <taskId> --list "Personal"
+```
+
+Every mutation goes through the same `--dry-run` and `OUTLOOK_POLICY` guard as
+the rest of the CLI: add `"tasks"` (or a specific `"tasks create"` etc.) to
+`allowCommands` to permit it, and `--dry-run` renders the request without
+sending anything. There is no tasks-specific policy clause — tasks mutate only
+your own To Do data, so no "sends an invitation to someone else" concern arises.
+
+### Calendar
+
+Microsoft Graph calendar events, via `/me/calendar` (or `/users/{id}/calendar`
+with `--user`). Reads need `Calendars.Read` (or `Calendars.ReadWrite`); writes
+need `Calendars.ReadWrite` — both write scopes are opt-in at sign-in (see
+"Signing in with calendar and task write scopes" above). `calendar create` requires
+`--subject` and `--start`/`--end` (or `--all-day` with `--start`); `update`
+takes the event id plus whichever fields to change. `respond` needs exactly one
+of `--accept`, `--decline`, `--tentative`.
+
+| Command | Purpose |
+|---|---|
+| `outlook calendar list [--start <datetime>] [--end <datetime>] [--limit N] [--timezone <tz>] [--user <mailbox>]` | Events in a window (default: now through 7 days ahead) |
+| `outlook calendar get <eventId> [--timezone <tz>] [--user <mailbox>]` | One event |
+| `outlook calendar create --subject <s> --start <dt> --end <dt> [--timezone <tz>] [--all-day] [--end <lastDay>] [--location <place>] [--body <text>] [--body-html <html>] [--show-as free\|tentative\|busy\|oof\|workingElsewhere] [--private] [--reminder <minutes>] [--attendee <mailbox> [optional]] [--user <mailbox>]` | Create an event (repeat `--attendee`; a trailing `optional` marks the type) |
+| `outlook calendar update <eventId> [any create field] [--user <mailbox>]` | Change fields on an event (`--attendee` replaces the whole attendee list) |
+| `outlook calendar delete <eventId> [--user <mailbox>]` | Delete one event |
+| `outlook calendar respond <eventId> --accept\|--decline\|--tentative [--comment <text>] [--no-send-response] [--user <mailbox>]` | Answer a meeting invitation |
+
+`list` uses Graph's `calendarView`, which expands recurring series into the
+occurrences inside the window (`/events` does not), ordered by start time. It
+follows every page of the window — `--limit N` caps the count. On `list` and
+`get`, `--timezone` only controls the zone the printed times are in (the output
+names that zone; UTC when absent); it never changes how a value is read. So
+`list`'s `--start`/`--end` must carry an offset or `Z`: calendarView reads an
+offset-less bound as UTC whatever the time zone preference says.
+
+**Time zones are never guessed** on create and update. A datetime that carries
+an offset (`+02:00`) or a trailing `Z` is unambiguous and is used as is
+(normalised to UTC). A datetime without one requires `--timezone <tz>` — a
+Windows name (`"Eastern Standard Time"`) or an IANA name
+(`America/New_York`), passed through to Graph verbatim — otherwise it is a
+usage error. `--all-day` takes dates (YYYY-MM-DD), requires `--timezone`, and
+an optional `--end` is the LAST day, inclusive (a missing `--end` is a single
+day); the CLI converts it to Graph's midnight-to-midnight span with an
+exclusive end. `--body` and `--body-html` are mutually exclusive. Nothing is
+ever guessed from the machine's locale.
+
+`respond` sends the answer to the organizer by default; `--no-send-response`
+records the answer without notifying anyone, and the output says which of the
+two happened. `--comment <text>` is only valid when a response is sent (so it
+is refused next to `--no-send-response`).
+
+```bash
+# Sign in once with the write scope:
+outlook auth login --add-scopes Calendars.ReadWrite
+
+outlook calendar list                                      # next 7 days, UTC
+outlook calendar list --start 2026-12-14T00:00:00Z --end 2026-12-21T00:00:00Z
+outlook calendar list --limit 20 --timezone America/New_York   # print in ET
+outlook calendar get <eventId>
+outlook calendar create --subject "Dentist" \
+  --start 2026-12-20T09:00 --end 2026-12-20T10:00 \
+  --timezone "Eastern Standard Time" --reminder 30
+outlook calendar create --subject "PTO" --start 2027-01-04 --end 2027-01-08 \
+  --all-day --timezone UTC
+outlook calendar create --subject "Sync" --start 2026-12-18T12:00Z \
+  --end 2026-12-18T13:00Z --attendee alice@example.com --attendee bob@example.com optional
+outlook calendar update <eventId> --subject "Dentist (moved)" \
+  --start 2026-12-20T09:00Z --end 2026-12-20T10:00Z
+outlook calendar delete <eventId>
+outlook calendar respond <eventId> --tentative
+outlook calendar respond <eventId> --accept --comment "See you then"
+
+# A calendar shared with you (edit rights), by UPN or id:
+outlook calendar list --user alice@example.com
+outlook calendar create --user alice@example.com --subject "Lunch" \
+  --start 2026-12-18T12:00Z --end 2026-12-18T13:00Z
+```
+
+`--user` targets another mailbox's calendar for the case where you signed in
+as the assistant and the owner shared his calendar with you. Without it every
+path is `/me/...`. Reads through `--user` accept
+`Calendars.Read.Shared`/`Calendars.ReadWrite.Shared`; writes require
+`Calendars.ReadWrite.Shared`, which grants no access to `/me`. On a
+PATCH, `--attendee` replaces the whole attendee list — a merge would send
+meeting updates to whoever was dropped.
+
+Every mutation goes through the same `--dry-run` and `OUTLOOK_POLICY` guard, and
+the `calendar` clause decides what may actually run — see "Restricted agent
+mode" above.
+
 ### Global flags
 | Flag | Effect |
 |---|---|
@@ -463,8 +741,9 @@ Drafts are the safest way to send: compose, inspect, then send as a separate act
 
 Pagination flags are **not** global — each command declares its own flags and
 rejects anything else (see "Unknown flags fail closed" above). `--all` is
-accepted by `list`, `search`, `folders`, `draft`, and `attachments download`; `--limit N`
-by `list`, `search`, and `draft`. The authoritative list is `COMMAND_FLAGS` in
+accepted by `list`, `search`, `folders`, `draft`, `attachments download`,
+and `tasks`; `--limit N` by `list`, `search`, `draft`, `calendar`,
+and `tasks`. The authoritative list is `COMMAND_FLAGS` in
 [`src/flagSpec.ts`](./src/flagSpec.ts), and `outlook <command> --help` prints it.
 
 ---
