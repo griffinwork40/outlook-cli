@@ -141,10 +141,36 @@ At first sign-in Microsoft shows a consent screen listing these scopes:
 | `Mail.ReadWrite` | Read messages, manage drafts, flags, folders |
 | `Mail.Send` | Send, reply, forward |
 | `MailboxSettings.ReadWrite` | Read/write mailbox settings (needed for `rules create`) |
-| `Contacts.Read` | Read your contacts — powers `outlook contacts` |
+| `Contacts.ReadWrite` | Read your contacts — powers `outlook contacts` |
 | `Calendars.Read` | Read your calendar events through Graph |
 | `Files.Read.All` | Read OneDrive and SharePoint files you can access (search and download) |
 | `Sites.Read.All` | Read SharePoint sites, documents and list items you can access |
+
+### Optional: calendar and task write scopes
+
+Not requested by a plain login. Add them only when you need `outlook calendar`
+writes or `outlook tasks` writes:
+
+| Scope | Why it is needed | How |
+|---|---|---|
+| `Calendars.ReadWrite` | Create, change, delete calendar events; respond to meeting invitations | `outlook auth login --add-scopes Calendars.ReadWrite,Tasks.ReadWrite` |
+| `Calendars.ReadWrite.Shared` | Write a calendar someone else shared with you (`outlook calendar --user`; grants no access to `/me`) | `outlook auth login --add-scopes Calendars.ReadWrite.Shared` |
+| `Tasks.ReadWrite` | Create, change, complete and delete To Do tasks | as above |
+
+`--add-scopes` adds these to the default set instead of replacing it, and the
+set is recorded with the token so refreshes keep it. Upgrading never widens an
+existing sign-in — sign in again to pick the scopes up. The app registration
+must have the delegated permissions added first:
+
+**App registrations** → your app → **API permissions** → **+ Add a permission**
+→ **Microsoft Graph** → **Delegated permissions** → add
+`Calendars.ReadWrite`, `Tasks.ReadWrite` (and `Calendars.ReadWrite.Shared` if
+you will use `--user`) → **Grant admin consent** if your tenant asks for it.
+
+Whether these need tenant admin consent varies by tenant and configuration —
+check the Microsoft Graph permissions reference for each one
+(<https://learn.microsoft.com/graph/permissions-reference>) and let the sign-in
+consent screen be the authority.
 
 These are **delegated** permissions: the CLI can only ever do what *you* can do,
 and only while your token is valid. `outlook auth login --readonly` requests a
