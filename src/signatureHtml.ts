@@ -109,7 +109,7 @@ function contentIdFromBase64(base64Data: string): string {
 }
 
 /** Base64-decoded byte length, ignoring padding characters. */
-function decodedByteLength(base64Data: string): number {
+export function decodedByteLength(base64Data: string): number {
   const body = base64Data.replace(/=+$/, '');
   return Math.floor((body.length * 3) / 4);
 }
