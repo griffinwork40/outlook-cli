@@ -35,6 +35,7 @@ import { renderRequest } from '../dryRun.js';
 import { UsageError } from '../errors.js';
 import { dryRunVerdict, enforcePolicy, renderVerdict } from '../policyGuard.js';
 import { appendTextSignature, resolveSignature } from '../signature.js';
+import { decodedByteLength } from '../signatureHtml.js';
 import { describeRecipients, recipientsFromArgs } from './compose.js';
 import {
   buildReplyDraftSpecs,
@@ -137,27 +138,34 @@ async function runHtmlFlow(
   });
 
   if (ctx.dryRun) {
-    const [v1, v2, v3] = await Promise.all([
+    const [v1, v2, v2b, v3] = await Promise.all([
       dryRunVerdict(ctx, specs.createSpec),
       dryRunVerdict(ctx, specs.patchSpec),
+      specs.attachSpec !== undefined ? dryRunVerdict(ctx, specs.attachSpec) : Promise.resolve(undefined),
       dryRunVerdict(ctx, specs.sendSpec),
     ]);
 
     if (ctx.json) {
-      ctx.out(
-        JSON.stringify(
-          {
-            dryRun: true,
-            steps: [
-              { step: 1, label: 'create draft', request: specs.createSpec, ...(v1 === undefined ? {} : { policy: v1 }) },
-              { step: 2, label: 'patch body', request: specs.patchSpec, ...(v2 === undefined ? {} : { policy: v2 }) },
-              { step: 3, label: 'send draft', request: specs.sendSpec, ...(v3 === undefined ? {} : { policy: v3 }) },
-            ],
-          },
-          null,
-          2,
-        ),
-      );
+      const inlineImages = (signature.inlineAttachments ?? []).map((img) => ({
+        name: img.name,
+        contentId: img.contentId,
+        bytes: decodedByteLength(img.contentBytes),
+      }));
+      const steps: unknown[] = [
+        { step: 1, label: 'create draft', request: specs.createSpec, ...(v1 === undefined ? {} : { policy: v1 }) },
+        { step: 2, label: 'patch body', request: specs.patchSpec, ...(v2 === undefined ? {} : { policy: v2 }) },
+      ];
+      if (specs.attachSpec !== undefined) {
+        steps.push({
+          step: '2b',
+          label: 'attach inline images',
+          images: inlineImages,
+          request: specs.attachSpec,
+          ...(v2b === undefined ? {} : { policy: v2b }),
+        });
+      }
+      steps.push({ step: 3, label: 'send draft', request: specs.sendSpec, ...(v3 === undefined ? {} : { policy: v3 }) });
+      ctx.out(JSON.stringify({ dryRun: true, steps }, null, 2));
       return;
     }
 
@@ -170,6 +178,19 @@ async function runHtmlFlow(
     ctx.out('--- Step 2: patch body (representative; actual body depends on Exchange draft) ---');
     ctx.out(renderRequest(specs.patchSpec));
     if (v2 !== undefined) { ctx.out(''); ctx.out(renderVerdict(v2)); }
+    if (specs.inlineImageCount > 0) {
+      ctx.out('');
+      ctx.out(
+        `--- Step 2b: attach ${specs.inlineImageCount} inline signature image(s) ---`,
+      );
+      for (const img of signature.inlineAttachments ?? []) {
+        ctx.out(
+          `  • ${img.name}  cid:${img.contentId}  ` +
+            `${decodedByteLength(img.contentBytes)} bytes`,
+        );
+      }
+      if (v2b !== undefined) { ctx.out(''); ctx.out(renderVerdict(v2b)); }
+    }
     ctx.out('');
     ctx.out('--- Step 3: send draft ---');
     ctx.out(renderRequest(specs.sendSpec));
@@ -180,6 +201,7 @@ async function runHtmlFlow(
   // Enforce policy for each of the three steps before any network call.
   await enforcePolicy(ctx, specs.createSpec);
   await enforcePolicy(ctx, specs.patchSpec);
+  if (specs.attachSpec !== undefined) await enforcePolicy(ctx, specs.attachSpec);
   await enforcePolicy(ctx, specs.sendSpec);
 
   const draftId = await executeReplyDraft(ctx.client, {

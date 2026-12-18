@@ -53,6 +53,13 @@ export interface ReplyDraftSpecs {
   createSpec: RequestSpec;
   patchSpec: RequestSpec;
   sendSpec: RequestSpec;
+  /** Number of inline signature images that will be attached (for dry-run display). */
+  inlineImageCount: number;
+  /**
+   * Representative spec for the attachment POST (first image, contentBytes
+   * replaced with a placeholder). Undefined when inlineImageCount === 0.
+   */
+  attachSpec?: RequestSpec;
 }
 
 /**
@@ -82,8 +89,22 @@ export function buildReplyDraftSpecs(
   const patchSpec = client.buildSpec('PATCH', '/me/messages/{draftId}', patchPreview);
 
   const sendSpec = client.buildSpec('POST', '/me/messages/{draftId}/send', undefined);
+  const inlineImages = opts.signature.inlineAttachments ?? [];
+  const inlineImageCount = inlineImages.length;
 
-  return { createSpec, patchSpec, sendSpec };
+  let attachSpec: RequestSpec | undefined;
+  if (inlineImageCount > 0) {
+    const first = inlineImages[0]!;
+    // Use a placeholder body — never include base64 in the spec.
+    const attachBody = { ...first, contentBytes: '<base64 omitted>' };
+    attachSpec = client.buildSpec(
+      'POST',
+      '/me/messages/{draftId}/attachments',
+      attachBody,
+    );
+  }
+
+  return { createSpec, patchSpec, sendSpec, inlineImageCount, attachSpec };
 }
 
 /**
@@ -135,6 +156,16 @@ export async function executeReplyDraft(
       `/me/messages/${encodeURIComponent(draftId)}`,
       patchBody,
     );
+
+    // Step 2b: attach inline signature images (if any).
+    stepLabel = 'attach inline signature image';
+    const inlineImages = opts.signature.inlineAttachments ?? [];
+    for (const attachment of inlineImages) {
+      await client.post<unknown>(
+        `/me/messages/${encodeURIComponent(draftId)}/attachments`,
+        attachment,
+      );
+    }
 
     // Step 3: send the patched draft.
     stepLabel = 'send draft';
