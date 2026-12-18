@@ -123,7 +123,8 @@ Optional variables (see `.env.example`):
 | `GRAPH_CLIENT_ID` | *(required)* | Application (client) ID from Step 3 |
 | `GRAPH_TENANT_ID` | `common` | `common` supports personal **and** work accounts |
 | `GRAPH_CLIENT_SECRET` | *(unset)* | Only for confidential-client mode; leave blank |
-| `GRAPH_TOKEN_CACHE` | `~/.afk/state/outlook/token.json` | Token cache location |
+| `OUTLOOK_ACCOUNT` | `default` | Account to use when `--account` is not given (README "Multiple accounts") |
+| `GRAPH_TOKEN_CACHE` | `~/.afk/state/outlook/token.json` | Explicit token cache file; cannot be combined with `--account` / `OUTLOOK_ACCOUNT` |
 | `OUTLOOK_SIGNATURE_FILE` | *(unset)* | Plain-text signature appended to outgoing mail (see README "Signatures") |
 | `OUTLOOK_SIGNATURE_HTML_FILE` | *(unset)* | HTML signature used for `--html` bodies |
 
@@ -140,15 +141,43 @@ At first sign-in Microsoft shows a consent screen listing these scopes:
 | `Mail.ReadWrite` | Read messages, manage drafts, flags, folders |
 | `Mail.Send` | Send, reply, forward |
 | `MailboxSettings.ReadWrite` | Read/write mailbox settings (needed for `rules create`) |
-| `Contacts.Read` | Read your contacts — powers `outlook contacts` |
+| `Contacts.ReadWrite` | Read your contacts — powers `outlook contacts` |
 | `Calendars.Read` | Read your calendar events through Graph |
 | `Files.Read.All` | Read OneDrive and SharePoint files you can access (search and download) |
 | `Sites.Read.All` | Read SharePoint sites, documents and list items you can access |
+
+### Optional: calendar and task write scopes
+
+Not requested by a plain login. Add them only when you need `outlook calendar`
+writes or `outlook tasks` writes:
+
+| Scope | Why it is needed | How |
+|---|---|---|
+| `Calendars.ReadWrite` | Create, change, delete calendar events; respond to meeting invitations | `outlook auth login --add-scopes Calendars.ReadWrite,Tasks.ReadWrite` |
+| `Calendars.ReadWrite.Shared` | Write a calendar someone else shared with you (`outlook calendar --user`; grants no access to `/me`) | `outlook auth login --add-scopes Calendars.ReadWrite.Shared` |
+| `Tasks.ReadWrite` | Create, change, complete and delete To Do tasks | as above |
+
+`--add-scopes` adds these to the default set instead of replacing it, and the
+set is recorded with the token so refreshes keep it. Upgrading never widens an
+existing sign-in — sign in again to pick the scopes up. The app registration
+must have the delegated permissions added first:
+
+**App registrations** → your app → **API permissions** → **+ Add a permission**
+→ **Microsoft Graph** → **Delegated permissions** → add
+`Calendars.ReadWrite`, `Tasks.ReadWrite` (and `Calendars.ReadWrite.Shared` if
+you will use `--user`) → **Grant admin consent** if your tenant asks for it.
+
+Whether these need tenant admin consent varies by tenant and configuration —
+check the Microsoft Graph permissions reference for each one
+(<https://learn.microsoft.com/graph/permissions-reference>) and let the sign-in
+consent screen be the authority.
 
 These are **delegated** permissions: the CLI can only ever do what *you* can do,
 and only while your token is valid. `outlook auth login --readonly` requests a
 smaller mail-only set (`offline_access`, `User.Read`, `Mail.Read`,
 `MailboxSettings.Read`) and none of the calendar or file scopes.
+`outlook attachments export` (bulk attachment export) only reads, so a
+`--readonly` sign-in is enough for it.
 
 ### Admin consent for Files.Read.All and Sites.Read.All
 

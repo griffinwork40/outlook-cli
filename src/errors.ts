@@ -66,17 +66,44 @@ export class InsufficientScopeError extends OutlookCliError {
 }
 
 /**
+ * The cached sign-in is KNOWN not to carry a scope a command needs (see
+ * grantCheck.ts). Like InsufficientScopeError, it is caught locally before the
+ * request leaves the machine so a missing scope fails with the exact
+ * `auth login` fix instead of an opaque Graph 403 after the round-trip.
+ *
+ * Same exit code (3) as InsufficientScopeError: from the shell's point of view
+ * both mean "re-authenticate before retrying".
+ */
+export class MissingScopeError extends OutlookCliError {
+  readonly missing: readonly string[];
+
+  constructor(anyOf: readonly string[], fix: string) {
+    const list = anyOf.join(' or ');
+    super(
+      `This session was not signed in with the ${list} scope, so it cannot run that command.\n` +
+        `\nRe-authorize with the scope it needs:  outlook auth login --add-scopes ${fix}`,
+      3,
+    );
+    this.name = 'MissingScopeError';
+    this.missing = anyOf;
+  }
+}
+
+/**
  * A mutation refused by the OUTLOOK_POLICY file (policy.ts). Its own exit code
  * so an unattended caller can tell "the guard said no" from a Graph failure
  * and stop instead of retrying. `rule` names the policy clause that fired.
  */
 export class PolicyRefusedError extends OutlookCliError {
   readonly rule: string;
+  /** The policy file that refused, for --json consumers and tests. */
+  readonly policyPath?: string;
 
-  constructor(rule: string, reason: string) {
+  constructor(rule: string, reason: string, policyPath?: string) {
     super(`Refused by mutation policy (${rule}): ${reason}`, 4);
     this.name = 'PolicyRefusedError';
     this.rule = rule;
+    this.policyPath = policyPath;
   }
 }
 
@@ -200,4 +227,20 @@ export function parseGraphError(
   }
 
   return new GraphError({ status, code, message, requestId, retryAfter });
+}
+
+/**
+ * `attachments export` stopped before finishing (auth failure, or too many
+ * attachment failures in a row). The summary has already been printed and the
+ * manifest flushed; the exit code tells an unattended caller which: 3 means
+ * re-authenticate, 1 means investigate. Rerunning resumes where it stopped.
+ */
+export class ExportAbortedError extends OutlookCliError {
+  readonly reason: string;
+
+  constructor(reason: string, exitCode = 1) {
+    super(`attachments export aborted: ${reason}`, exitCode);
+    this.name = 'ExportAbortedError';
+    this.reason = reason;
+  }
 }

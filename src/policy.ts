@@ -42,13 +42,36 @@ export interface MutationPolicy {
     allowedDestinations?: string[];
     denySenders?: DenySendersRule;
   };
+  /**
+   * The `calendar` clause (policyCalendar.ts). Everything here defaults to
+   * "refuse" whenever a policy file is in force, including when this key is
+   * absent: a bare "calendar" in allowCommands allows every calendar
+   * subcommand, so the actions that reach other people, or another person's
+   * mailbox, each need their own explicit switch.
+   *
+   * Scope of the clause: mutations only. Calendar reads never go through the
+   * guard, like every other read in this CLI.
+   */
+  calendar?: {
+    /** Writes that involve attendees (they send requests, updates, cancellations). */
+    allowAttendees?: boolean;
+    /** Accepting/declining/tentatively accepting a meeting. */
+    allowRespond?: boolean;
+    /**
+     * Mailboxes other than the signed-in one whose calendar may be written
+     * with --user, exactly as passed on the command line (compared
+     * case-insensitively). Absent or empty: only the signed-in mailbox.
+     */
+    allowUsers?: string[];
+  };
 }
 
 export type Loaded<T> = { ok: true; value: T } | { ok: false; reason: string };
 
-const TOP_KEYS = new Set(['allowCommands', 'move']);
+const TOP_KEYS = new Set(['allowCommands', 'move', 'calendar']);
 const MOVE_KEYS = new Set(['allowedDestinations', 'denySenders']);
 const DENY_KEYS = new Set(['file', 'maxAgeHours', 'destinations']);
+const CALENDAR_KEYS = new Set(['allowAttendees', 'allowRespond', 'allowUsers']);
 
 /** A UTF-8 BOM (common in files written by Windows tools) is not JSON. */
 function stripBom(text: string): string {
@@ -83,6 +106,23 @@ export function validatePolicy(v: unknown): string | undefined {
   if (extra !== undefined) return `unknown key "${extra}"`;
   if (!isStringList(v['allowCommands'], true)) {
     return '"allowCommands" must be an array of command names (it may be empty)';
+  }
+
+  const calendar = v['calendar'];
+  if (calendar !== undefined) {
+    if (!isRecord(calendar)) return '"calendar" must be an object';
+    const extraCalendar = unknownKey(calendar, CALENDAR_KEYS);
+    if (extraCalendar !== undefined) return `unknown key "calendar.${extraCalendar}"`;
+    for (const key of ['allowAttendees', 'allowRespond']) {
+      const value = calendar[key];
+      if (value !== undefined && typeof value !== 'boolean') {
+        return `"calendar.${key}" must be a boolean`;
+      }
+    }
+    const users = calendar['allowUsers'];
+    if (users !== undefined && !isStringList(users, true)) {
+      return '"calendar.allowUsers" must be an array of mailbox addresses or ids (it may be empty)';
+    }
   }
 
   const move = v['move'];

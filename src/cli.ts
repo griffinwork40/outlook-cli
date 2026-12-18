@@ -22,6 +22,7 @@ import { loadEnvFile } from './env.js';
 // sessions may not have GRAPH_CLIENT_ID exported in the shell profile.
 loadEnvFile();
 
+import { accountFlag, resolveAccount } from './accounts.js';
 import type { ParsedArgs } from './args.js';
 import { parseArgs } from './args.js';
 import { createAuthenticator } from './auth.js';
@@ -54,6 +55,8 @@ import {
   replyCommand,
 } from './commands/reply.js';
 import { rulesCommand } from './commands/rules.js';
+import { calendarCommand } from './commands/calendar.js';
+import { tasksCommand } from './commands/tasks.js';
 import { searchCommand } from './commands/search.js';
 import { sendCommand } from './commands/send.js';
 
@@ -79,6 +82,8 @@ const COMMANDS: readonly CommandSpec[] = [
   flagCommand,
   unflagCommand,
   rulesCommand,
+  calendarCommand,
+  tasksCommand,
 ];
 
 const REGISTRY = new Map<string, CommandSpec>(
@@ -99,6 +104,10 @@ const GROUPS: readonly { title: string; names: readonly string[] }[] = [
   {
     title: 'Send',
     names: ['send', 'reply', 'reply-all', 'forward', 'draft'],
+  },
+  {
+    title: 'Calendar & tasks',
+    names: ['calendar', 'tasks'],
   },
   {
     title: 'Organize',
@@ -128,7 +137,7 @@ function packageVersion(): string {
 
 function helpText(): string {
   const lines: string[] = [
-    'outlook — Microsoft Graph Outlook Mail from the command line',
+    'outlook — Outlook mail, calendar, tasks and contacts over Microsoft Graph',
     '',
     'Usage: outlook <command> [options]',
     '',
@@ -147,12 +156,14 @@ function helpText(): string {
 
   lines.push(
     'Global options:',
+    '  --account <n>  Use the named account (see `outlook auth list`)',
     '  --json         Machine-readable output',
     '  --dry-run      On a mutating command: print the request, send nothing',
     '  -h, --help     This help, or `outlook <command> --help`',
     '  -V, --version  Print the version',
     '',
     'Environment:',
+    '  OUTLOOK_ACCOUNT=<name> Default account when --account is not given',
     '  OUTLOOK_POLICY=<file>  Restrict mutations to a JSON policy (README: Restricted agent mode)',
     '',
     'First run: export GRAPH_CLIENT_ID=<azure-app-id> && outlook auth login',
@@ -173,7 +184,8 @@ function helpText(): string {
  * MissingCredentialsError already names the variable and points at SETUP.md.
  */
 function buildContext(args: ParsedArgs, commandName: string): CommandContext {
-  const config = resolveConfig(process.env);
+  const account = resolveAccount(accountFlag(args), process.env);
+  const config = resolveConfig(process.env, ['clientId'], account);
   const store = createTokenStore(config.tokenCachePath);
   const auth = createAuthenticator(config, store);
   const client = new GraphClient({
@@ -187,6 +199,7 @@ function buildContext(args: ParsedArgs, commandName: string): CommandContext {
     command: commandName,
     client,
     auth,
+    account,
     env: process.env,
     out: (line: string) => {
       process.stdout.write(`${line}\n`);

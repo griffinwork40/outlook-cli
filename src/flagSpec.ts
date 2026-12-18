@@ -22,7 +22,7 @@
 import { UsageError } from './errors.js';
 
 /** Accepted on every command, so each entry below lists only its own flags. */
-export const GLOBAL_FLAGS: readonly string[] = ['json', 'dry-run', 'help', 'h'];
+export const GLOBAL_FLAGS: readonly string[] = ['json', 'dry-run', 'help', 'h', 'account'];
 
 /** Shared by the four compose surfaces (send/reply-family/draft) via compose.ts. */
 const COMPOSE_FLAGS: readonly string[] = [
@@ -45,13 +45,25 @@ const COMPOSE_FLAGS: readonly string[] = [
  * belongs here.
  */
 export const COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
-  auth: ['readonly', 'scopes'],
+  auth: ['readonly', 'scopes', 'add-scopes'],
   me: [],
   list: ['folder', 'limit', 'all', 'unread'],
   get: ['html'],
   search: ['limit', 'all', 'folder'],
   folders: ['parent', 'all', 'name'],
-  attachments: ['all', 'out', 'force'],
+  attachments: [
+    'all',
+    'out',
+    'force',
+    // `attachments export` only (attachmentsExport.ts).
+    'folder',
+    'skip-folder',
+    'since',
+    'before',
+    'include-inline',
+    'max-messages',
+    'max-consecutive-failures',
+  ],
   contacts: ['top', 'all', 'limit', 'select', 'filter'],
   send: [...COMPOSE_FLAGS, 'save-sent'],
   reply: ['body', 'signature'],
@@ -66,6 +78,31 @@ export const COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
   flag: [],
   unflag: [],
   rules: ['name', 'folder', 'from', 'sender-contains', 'mark-read', 'stop-processing', 'enabled', 'sequence'],
+  // `tasks` dispatches subcommands; --no-due records as the bare name `due`.
+  tasks: ['list', 'status', 'top', 'all', 'limit', 'title', 'due', 'body', 'importance', 'reminder', 'timezone'],
+  // `calendar` dispatches subcommands; --no-send-response records as the bare
+  // name `send-response`.
+  calendar: [
+    'user',
+    'subject',
+    'start',
+    'end',
+    'timezone',
+    'all-day',
+    'attendee',
+    'body',
+    'body-html',
+    'location',
+    'limit',
+    'show-as',
+    'private',
+    'reminder',
+    'accept',
+    'decline',
+    'tentative',
+    'comment',
+    'send-response',
+  ],
 };
 
 /** Levenshtein, capped — only used to build a "did you mean" hint. */

@@ -3,8 +3,8 @@
  * `process` inside library code) so tests can drive it directly.
  */
 
-import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { outlookStateDir, type ResolvedAccount } from './accounts.js';
 import { MissingCredentialsError } from './errors.js';
 import type { OutlookConfig } from './types.js';
 
@@ -14,21 +14,26 @@ export interface EnvLike {
   [key: string]: string | undefined;
 }
 
-/** Default token cache: ~/.afk/state/outlook/token.json */
+/**
+ * Token cache when no account was resolved: GRAPH_TOKEN_CACHE, else
+ * ~/.afk/state/outlook/token.json. The CLI itself always resolves an account
+ * (accounts.ts), whose `default` maps to this same file.
+ */
 export function defaultTokenCachePath(env: EnvLike = {}): string {
   const override = trimmed(env['GRAPH_TOKEN_CACHE']);
   if (override) return override;
-  const afkHome = trimmed(env['AFK_HOME']) ?? join(homedir(), '.afk');
-  return join(afkHome, 'state', 'outlook', 'token.json');
+  return join(outlookStateDir(env), 'token.json');
 }
 
 /**
  * Resolve config from env, failing loud with the exact missing var names.
  * `needs` lets read-only paths (e.g. `auth status`) avoid demanding a secret.
+ * `account`, when given, decides the token cache (see accounts.ts).
  */
 export function resolveConfig(
   env: EnvLike,
   needs: readonly ConfigNeed[] = ['clientId'],
+  account?: ResolvedAccount,
 ): OutlookConfig {
   const missing: string[] = [];
 
@@ -50,7 +55,7 @@ export function resolveConfig(
     clientId: clientId ?? '',
     tenantId: trimmed(env['GRAPH_TENANT_ID']) ?? 'common',
     ...(clientSecret ? { clientSecret } : {}),
-    tokenCachePath: defaultTokenCachePath(env),
+    tokenCachePath: account?.path ?? defaultTokenCachePath(env),
   };
 }
 

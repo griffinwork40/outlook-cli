@@ -13,6 +13,7 @@ import { getCommand } from './commands/get.js';
 import { deleteCommand, moveCommand } from './commands/move.js';
 import { sendCommand } from './commands/send.js';
 import { makeCtx } from './commands/testUtils.js';
+import { evaluatePolicy } from './policyGuard.js';
 import { ARCHIVE, REVIEW, expectRefused, freshDenyList, setup, tempDir } from './policyTestUtils.js';
 
 describe('no policy configured', () => {
@@ -159,6 +160,57 @@ describe('finding 3: lookupSender uses encodeURIComponent on the message id', ()
     expect(lookupUrl).toContain(encodeURIComponent('AAMk+id=foo'));
     // Raw '+' must not appear unencoded in the path segment
     expect(lookupUrl).not.toMatch(/\/me\/messages\/AAMk\+/);
+  });
+});
+
+describe('non-calendar commands cannot target calendar resources', () => {
+  const calendarUrls = [
+    'https://graph.microsoft.com/v1.0/me/calendar/events',
+    'https://graph.microsoft.com/v1.0/me/events/EVT-1',
+    'https://graph.microsoft.com/v1.0/users/a%40b.com/calendar/events/EVT-1',
+    'https://graph.microsoft.com/v1.0/me/calendars/CAL-1/events',
+  ];
+
+  for (const url of calendarUrls) {
+    it(`refuses '${url}' from a non-calendar command`, async () => {
+      const { ctx } = await setup(['MSG1', '--folder', ARCHIVE], 'draft', {
+        policy: { allowCommands: ['draft', 'calendar'], calendar: { allowAttendees: true, allowRespond: true } },
+      });
+      const spec = { method: 'POST', url };
+      const verdict = await evaluatePolicy({
+        env: ctx.env,
+        command: 'draft',
+        subcommand: undefined,
+        spec,
+        dryRun: false,
+        lookupSender: async () => undefined,
+      });
+      expect(verdict?.allowed).toBe(false);
+      expect(verdict?.rule).toBe('calendar');
+    });
+  }
+
+  it('allows a draft create (non-calendar path) under a policy that permits draft', async () => {
+    const { ctx } = await setup(['create', '--subject', 'S', '--no-signature'], 'draft');
+    const post = vi.spyOn(ctx.client as never, 'post').mockResolvedValue({ id: 'D1' } as never);
+    await draftCommand.handler(ctx);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('GET to a calendar path is NOT refused (reads never reach evaluatePolicy in production, and the check is method-gated)', async () => {
+    const { ctx } = await setup(['MSG1', '--folder', ARCHIVE], 'draft', {
+      policy: { allowCommands: ['draft', 'calendar'] },
+    });
+    const verdict = await evaluatePolicy({
+      env: ctx.env,
+      command: 'draft',
+      subcommand: undefined,
+      spec: { method: 'GET', url: 'https://graph.microsoft.com/v1.0/me/calendar/events' },
+      dryRun: false,
+      lookupSender: async () => undefined,
+    });
+    // GET is not refused by the new check — it passes through to allow
+    expect(verdict?.rule).not.toBe('calendar');
   });
 });
 

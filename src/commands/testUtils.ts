@@ -10,6 +10,7 @@
 import { vi } from 'vitest';
 import { parseArgs } from '../args.js';
 import { GraphClient } from '../client.js';
+import type { ResolvedAccount } from '../accounts.js';
 import type { Authenticator } from '../auth.js';
 import type { CommandContext } from '../command.js';
 
@@ -25,6 +26,28 @@ export function makeClient(): {
     fetchImpl: fetchImpl as unknown as typeof fetch,
   });
   return { client, fetchImpl };
+}
+
+/**
+ * Replace the test client's fetch with one that answers from a fixture. The
+ * default fetch throws, so a test that never sets this cannot accidentally hit
+ * the network — and swapping it after makeCtx() is the only thing a command
+ * test needs to do to give the command a response.
+ */
+export function stubFetch(base: TestCtx, handler: (url: string, init?: RequestInit) => Response | Promise<Response>): void {
+  const client = new GraphClient({
+    getToken: async () => 'test-token',
+    fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => handler(String(url), init)) as unknown as typeof fetch,
+  });
+  (base.ctx as { client: GraphClient }).client = client;
+}
+
+/** A JSON fixture for stubFetch: one page, or a page plus its @odata.nextLink. */
+export function jsonFetch(pages: unknown[]): (url: string) => Response {
+  return (url: string) => {
+    const body = url.includes('@odata.nextLink') ? pages[Math.min(1, pages.length - 1)] : pages[0];
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
 }
 
 const stubAuth: Authenticator = {
@@ -50,7 +73,7 @@ export interface TestCtx {
 export function makeCtx(
   argv: string[],
   env: Record<string, string | undefined> = {},
-  options: { command?: string } = {},
+  options: { command?: string; account?: ResolvedAccount } = {},
 ): TestCtx {
   const out: string[] = [];
   const err: string[] = [];
@@ -64,6 +87,7 @@ export function makeCtx(
     ...(options.command !== undefined ? { command: options.command } : {}),
     client,
     auth: stubAuth,
+    ...(options.account !== undefined ? { account: options.account } : {}),
     env,
     out: (line) => out.push(line),
     err: (line) => err.push(line),
