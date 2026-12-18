@@ -77,7 +77,7 @@ describe('send with Outlook-exported HTML signature', () => {
     expect(payload.message.attachments).toHaveLength(1);
     const att = payload.message.attachments[0]!;
     expect(att.isInline).toBe(true);
-    expect(att.contentId).toMatch(/^sig-img-[0-9a-f]{8}@outlook-cli$/);
+    expect(att.contentId).toMatch(/^sig-img-[0-9a-f]{16}@outlook-cli$/);
     expect(att.contentBytes).toBe(PNG_B64);
   });
 

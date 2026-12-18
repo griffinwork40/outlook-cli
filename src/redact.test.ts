@@ -15,6 +15,38 @@ function unwrap(value: unknown, depth: number): unknown {
   return cursor;
 }
 
+describe('redactObject — secret-key coverage', () => {
+  /**
+   * `contentbytes` is Graph's base64 attachment field. It is the largest
+   * secret-bearing key in the payload (whole file contents) and it is absent
+   * from every other test in this file, so it needs its own coverage: a typo
+   * or removal from SECRET_KEYS would print full attachment bodies into logs.
+   */
+  it('masks the contentbytes field on a message payload', () => {
+    const input = {
+      id: 'msg-1',
+      attachments: [
+        { name: 'contract.pdf', contentBytes: 'JVBERi0xLjdpiZXJTRUNSRVQ=' },
+      ],
+    };
+
+    const out = redactObject(input);
+    const att = (out.attachments as { name: string; contentBytes: string }[])[0]!;
+
+    expect(att.contentBytes).toContain(MASK);
+    expect(att.contentBytes).not.toContain('JVBERi0xLjdpiZXJTRUNSRVQ=');
+    // Non-secret siblings survive.
+    expect(att.name).toBe('contract.pdf');
+  });
+
+  it('matches contentbytes case-insensitively', () => {
+    const out = redactObject({ contentBytes: 'SECRET_PAYLOAD_BYTES' });
+    const leaf = (out as { contentBytes: string }).contentBytes;
+    expect(leaf).toContain(MASK);
+    expect(leaf).not.toContain('SECRET_PAYLOAD_BYTES');
+  });
+});
+
 describe('redactObject — recursion depth cap', () => {
   /**
    * Regression coverage (docs/security-review-2026-08-07.md): the depth

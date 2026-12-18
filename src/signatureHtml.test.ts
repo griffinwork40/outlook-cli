@@ -6,6 +6,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { OutlookCliError } from './errors.js';
 import {
   extractBodyHtml,
   processHtmlSignature,
@@ -62,7 +63,7 @@ describe('rewriteDataUris', () => {
     const html = `<img src="data:image/png;base64,${PNG_B64}">`;
     const { html: out, inlineAttachments } = rewriteDataUris(html);
 
-    expect(out).toMatch(/src="cid:sig-img-[0-9a-f]{8}@outlook-cli"/);
+    expect(out).toMatch(/src="cid:sig-img-[0-9a-f]{16}@outlook-cli"/);
     expect(out).not.toContain('data:');
     expect(inlineAttachments).toHaveLength(1);
 
@@ -72,7 +73,7 @@ describe('rewriteDataUris', () => {
     expect(att.contentType).toBe('image/png');
     expect(att.contentBytes).toBe(PNG_B64);
     expect(att.name).toBe('signature-image-1.png');
-    expect(att.contentId).toMatch(/^sig-img-[0-9a-f]{8}@outlook-cli$/);
+    expect(att.contentId).toMatch(/^sig-img-[0-9a-f]{16}@outlook-cli$/);
   });
 
   it('replaces a data: JPEG src and uses jpg extension', () => {
@@ -89,7 +90,7 @@ describe('rewriteDataUris', () => {
 
     expect(inlineAttachments).toHaveLength(1);
     // Both img tags should reference the same cid.
-    const cidMatch = out.match(/cid:(sig-img-[0-9a-f]{8}@outlook-cli)/g);
+    const cidMatch = out.match(/cid:(sig-img-[0-9a-f]{16}@outlook-cli)/g);
     expect(cidMatch).toHaveLength(2);
     expect(cidMatch![0]).toBe(cidMatch![1]);
   });
@@ -123,6 +124,79 @@ describe('rewriteDataUris', () => {
     expect(inlineAttachments).toHaveLength(2);
     expect(inlineAttachments[0]!.name).toBe('signature-image-1.png');
     expect(inlineAttachments[1]!.name).toBe('signature-image-2.jpg');
+  });
+
+  /**
+   * Regression (pr-triage #27 finding 1): the content-id used to be a SHA-256
+   * of only the FIRST 256 chars of the data URI. Two images sharing that
+   * prefix collided onto one cid, so the dedup map attached the first image's
+   * bytes to the second slot. The digest must cover the whole payload.
+   */
+  it('gives distinct content-ids to images that share a 256-char prefix', () => {
+    const prefix = 'A'.repeat(256);
+    const a = `${prefix}${'B'.repeat(64)}`;
+    const b = `${prefix}${'C'.repeat(64)}`;
+    const html =
+      `<img src="data:image/png;base64,${a}">` +
+      `<img src="data:image/png;base64,${b}">`;
+    const { html: out, inlineAttachments } = rewriteDataUris(html);
+
+    // Both rewritten — neither silently collapsed onto the other's attachment.
+    expect(out).not.toContain('data:');
+    expect(inlineAttachments).toHaveLength(2);
+    expect(inlineAttachments[0]!.contentId).not.toBe(
+      inlineAttachments[1]!.contentId,
+    );
+    // Each attachment keeps its own bytes.
+    expect(inlineAttachments[0]!.contentBytes).toBe(a);
+    expect(inlineAttachments[1]!.contentBytes).toBe(b);
+  });
+
+  /**
+   * Regression (pr-triage #27 finding 3): the regex required `;base64,`
+   * immediately after the MIME type, so a URI carrying an extra parameter was
+   * skipped and left a blocked `data:` URI in the composed body.
+   */
+  it('rewrites a data: URI with extra params before ;base64', () => {
+    const html = `<img src="data:image/png;charset=binary;base64,${PNG_B64}">`;
+    const { html: out, inlineAttachments } = rewriteDataUris(html);
+
+    expect(out).toMatch(/src="cid:sig-img-[0-9a-f]{16}@outlook-cli"/);
+    expect(out).not.toContain('data:');
+    expect(inlineAttachments).toHaveLength(1);
+    expect(inlineAttachments[0]!.contentBytes).toBe(PNG_B64);
+    expect(inlineAttachments[0]!.contentType).toBe('image/png');
+  });
+
+  it('accepts multiple extra params and dedups against the same URI without them', () => {
+    const withParams = `<img src="data:image/png;charset=binary;foo=bar;base64,${PNG_B64}">`;
+    const plain = `<img src="data:image/png;base64,${PNG_B64}">`;
+    const { inlineAttachments } = rewriteDataUris(withParams + plain);
+
+    // Same payload → same cid regardless of the params, so one attachment.
+    expect(inlineAttachments).toHaveLength(1);
+  });
+
+  /**
+   * Regression (pr-triage #27 finding 2): the decoded payload was never checked
+   * against MAX_INLINE_ATTACHMENT_BYTES, so an oversized embedded image failed
+   * at send time with an opaque Graph 413.
+   */
+  it('rejects an embedded image larger than the inline-attachment limit', () => {
+    // 3 MB + 1 KB of base64 payload → decoded size over the ceiling.
+    const oversized = 'A'.repeat(Math.ceil((3 * 1024 * 1024 + 1024) / 3) * 4);
+    const html = `<img src="data:image/png;base64,${oversized}">`;
+
+    expect(() => rewriteDataUris(html)).toThrowError(OutlookCliError);
+    expect(() => rewriteDataUris(html)).toThrow(/exceeds the 3 MB inline-attachment limit/);
+  });
+
+  it('accepts an embedded image just under the inline-attachment limit', () => {
+    const justUnder = 'A'.repeat(Math.floor((3 * 1024 * 1024 - 1024) / 3) * 4);
+    const html = `<img src="data:image/png;base64,${justUnder}">`;
+
+    expect(() => rewriteDataUris(html)).not.toThrow();
+    expect(rewriteDataUris(html).inlineAttachments).toHaveLength(1);
   });
 });
 
